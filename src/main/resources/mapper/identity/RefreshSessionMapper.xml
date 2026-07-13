@@ -1,0 +1,63 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.txnyz.agentops.identity.infrastructure.persistence.RefreshSessionMapper">
+    <resultMap id="refreshSession" type="com.txnyz.agentops.identity.domain.RefreshSession">
+        <constructor>
+            <arg column="id" javaType="java.lang.String"/>
+            <arg column="user_id" javaType="java.lang.String"/>
+            <arg column="family_id" javaType="java.lang.String"/>
+            <arg column="token_hash" javaType="java.lang.String"/>
+            <arg column="replaced_by_id" javaType="java.lang.String"/>
+            <arg column="issued_at" javaType="java.time.Instant"/>
+            <arg column="expires_at" javaType="java.time.Instant"/>
+            <arg column="revoked_at" javaType="java.time.Instant"/>
+            <arg column="revoke_reason" javaType="java.lang.String"/>
+            <arg column="version" javaType="_long"/>
+        </constructor>
+    </resultMap>
+
+    <select id="findByTokenHash" resultMap="refreshSession">
+        SELECT id, user_id, family_id, token_hash, replaced_by_id, issued_at,
+               expires_at, revoked_at, revoke_reason, version
+        FROM refresh_sessions
+        WHERE token_hash = #{tokenHash}
+        LIMIT 1
+    </select>
+
+    <insert id="insert">
+        INSERT INTO refresh_sessions (
+            id, user_id, family_id, token_hash, replaced_by_id, issued_at, expires_at,
+            revoked_at, revoke_reason, created_ip_hash, user_agent_hash, version
+        ) VALUES (
+            #{session.id}, #{session.userId}, #{session.familyId}, #{session.tokenHash},
+            #{session.replacedById}, #{session.issuedAt}, #{session.expiresAt},
+            #{session.revokedAt}, #{session.revokeReason}, #{ipHash}, #{userAgentHash},
+            #{session.version}
+        )
+    </insert>
+
+    <update id="rotate">
+        UPDATE refresh_sessions
+        SET replaced_by_id = #{replacementId}, version = version + 1
+        WHERE id = #{id}
+          AND version = #{expectedVersion}
+          AND replaced_by_id IS NULL
+          AND revoked_at IS NULL
+    </update>
+
+    <update id="revoke">
+        UPDATE refresh_sessions
+        SET revoked_at = COALESCE(revoked_at, UTC_TIMESTAMP(3)),
+            revoke_reason = COALESCE(revoke_reason, #{reason}),
+            version = version + 1
+        WHERE id = #{id}
+    </update>
+
+    <update id="revokeFamily">
+        UPDATE refresh_sessions
+        SET revoked_at = COALESCE(revoked_at, UTC_TIMESTAMP(3)),
+            revoke_reason = COALESCE(revoke_reason, #{reason}),
+            version = version + 1
+        WHERE family_id = #{familyId}
+    </update>
+</mapper>

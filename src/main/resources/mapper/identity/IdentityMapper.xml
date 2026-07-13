@@ -1,0 +1,136 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.txnyz.agentops.identity.infrastructure.persistence.IdentityMapper">
+    <resultMap id="userIdentityRow" type="com.txnyz.agentops.identity.infrastructure.persistence.UserIdentityRow">
+        <constructor>
+            <arg column="id" javaType="java.lang.String"/>
+            <arg column="username" javaType="java.lang.String"/>
+            <arg column="display_name" javaType="java.lang.String"/>
+            <arg column="email" javaType="java.lang.String"/>
+            <arg column="password_hash" javaType="java.lang.String"/>
+            <arg column="department_id" javaType="java.lang.String"/>
+            <arg column="department_name" javaType="java.lang.String"/>
+            <arg column="status" javaType="java.lang.String"/>
+            <arg column="token_version" javaType="_int"/>
+        </constructor>
+    </resultMap>
+
+    <resultMap id="userDirectoryRow" type="com.txnyz.agentops.identity.infrastructure.persistence.UserDirectoryRow">
+        <constructor>
+            <arg column="id" javaType="java.lang.String"/>
+            <arg column="username" javaType="java.lang.String"/>
+            <arg column="display_name" javaType="java.lang.String"/>
+            <arg column="email" javaType="java.lang.String"/>
+            <arg column="department_id" javaType="java.lang.String"/>
+            <arg column="department_name" javaType="java.lang.String"/>
+            <arg column="status" javaType="java.lang.String"/>
+            <arg column="roles_csv" javaType="java.lang.String"/>
+            <arg column="permissions_csv" javaType="java.lang.String"/>
+            <arg column="last_login_at" javaType="java.time.Instant"/>
+            <arg column="created_at" javaType="java.time.Instant"/>
+        </constructor>
+    </resultMap>
+
+    <sql id="identityColumns">
+        u.id, u.username, u.display_name, u.email, u.password_hash,
+        u.department_id, d.name AS department_name, u.status, u.token_version
+    </sql>
+
+    <sql id="directoryFilters">
+        <if test="q.keyword != null">
+            AND (u.username LIKE CONCAT('%', #{q.keyword}, '%')
+                OR u.display_name LIKE CONCAT('%', #{q.keyword}, '%')
+                OR u.email LIKE CONCAT('%', #{q.keyword}, '%'))
+        </if>
+        <if test="q.status != null">AND u.status = #{q.status}</if>
+        <if test="q.role != null">
+            AND EXISTS (
+                SELECT 1
+                FROM user_roles filtered_user_roles
+                JOIN roles filtered_roles ON filtered_roles.id = filtered_user_roles.role_id
+                WHERE filtered_user_roles.user_id = u.id
+                  AND filtered_roles.code = #{q.role}
+            )
+        </if>
+    </sql>
+
+    <select id="findByUsername" resultMap="userIdentityRow">
+        SELECT <include refid="identityColumns"/>
+        FROM users u
+        JOIN departments d ON d.id = u.department_id
+        WHERE u.username = #{username}
+        LIMIT 1
+    </select>
+
+    <select id="findById" resultMap="userIdentityRow">
+        SELECT <include refid="identityColumns"/>
+        FROM users u
+        JOIN departments d ON d.id = u.department_id
+        WHERE u.id = #{id}
+        LIMIT 1
+    </select>
+
+    <select id="findRoleCodes" resultType="java.lang.String">
+        SELECT r.code
+        FROM user_roles ur
+        JOIN roles r ON r.id = ur.role_id
+        WHERE ur.user_id = #{userId}
+        ORDER BY r.code
+    </select>
+
+    <select id="findPermissionCodes" resultType="java.lang.String">
+        SELECT DISTINCT p.code
+        FROM user_roles ur
+        JOIN role_permissions rp ON rp.role_id = ur.role_id
+        JOIN permissions p ON p.id = rp.permission_id
+        WHERE ur.user_id = #{userId}
+        ORDER BY p.code
+    </select>
+
+    <update id="updateLastLogin">
+        UPDATE users
+        SET last_login_at = #{occurredAt}
+        WHERE id = #{userId}
+    </update>
+
+    <select id="findAssignableUsers"
+            resultType="com.txnyz.agentops.identity.application.IdentityRepository$AssignableUser">
+        SELECT DISTINCT u.id, u.display_name, u.department_id, d.name AS department_name
+        FROM users u
+        JOIN departments d ON d.id = u.department_id
+        JOIN user_roles ur ON ur.user_id = u.id
+        JOIN roles r ON r.id = ur.role_id
+        WHERE u.status = 'ACTIVE'
+          AND r.code = 'ENGINEER'
+          AND (#{allDepartments} = TRUE OR u.department_id = #{departmentId})
+        ORDER BY u.display_name, u.id
+        LIMIT #{limit}
+    </select>
+
+    <select id="listDirectory" resultMap="userDirectoryRow">
+        SELECT u.id, u.username, u.display_name, u.email, u.department_id,
+               d.name AS department_name, u.status,
+               GROUP_CONCAT(DISTINCT r.code ORDER BY r.code SEPARATOR ',') AS roles_csv,
+               GROUP_CONCAT(DISTINCT p.code ORDER BY p.code SEPARATOR ',') AS permissions_csv,
+               u.last_login_at, u.created_at
+        FROM users u
+        JOIN departments d ON d.id = u.department_id
+        LEFT JOIN user_roles ur ON ur.user_id = u.id
+        LEFT JOIN roles r ON r.id = ur.role_id
+        LEFT JOIN role_permissions rp ON rp.role_id = r.id
+        LEFT JOIN permissions p ON p.id = rp.permission_id
+        WHERE 1 = 1
+        <include refid="directoryFilters"/>
+        GROUP BY u.id, u.username, u.display_name, u.email, u.department_id,
+                 d.name, u.status, u.last_login_at, u.created_at
+        ORDER BY u.created_at DESC, u.id
+        LIMIT #{q.limit} OFFSET #{q.offset}
+    </select>
+
+    <select id="countDirectory" resultType="long">
+        SELECT COUNT(*)
+        FROM users u
+        WHERE 1 = 1
+        <include refid="directoryFilters"/>
+    </select>
+</mapper>

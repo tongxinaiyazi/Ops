@@ -1,0 +1,221 @@
+name: agentops
+
+services:
+  etcd:
+    image: quay.io/coreos/etcd:v3.5.18
+    restart: unless-stopped
+    environment:
+      ETCD_AUTO_COMPACTION_MODE: revision
+      ETCD_AUTO_COMPACTION_RETENTION: "1000"
+      ETCD_QUOTA_BACKEND_BYTES: "4294967296"
+      ETCD_SNAPSHOT_COUNT: "50000"
+    command:
+      - etcd
+      - --advertise-client-urls=http://127.0.0.1:2379
+      - --listen-client-urls=http://0.0.0.0:2379
+      - --data-dir=/etcd
+    volumes:
+      - agentops-etcd-data:/etcd
+    healthcheck:
+      test: ["CMD", "etcdctl", "endpoint", "health"]
+      interval: 30s
+      timeout: 20s
+      retries: 3
+      start_period: 10s
+    networks:
+      - agentops-infra
+
+  minio:
+    image: minio/minio:RELEASE.2024-05-28T17-19-04Z
+    restart: unless-stopped
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER:?Run scripts/configure-stepfun-api-key.cmd first}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:?Run scripts/configure-stepfun-api-key.cmd first}
+    command: minio server /minio_data
+    volumes:
+      - agentops-minio-data:/minio_data
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:9000/minio/health/live"]
+      interval: 30s
+      timeout: 20s
+      retries: 3
+      start_period: 10s
+    networks:
+      - agentops-infra
+
+  milvus:
+    image: milvusdb/milvus:v2.5.27
+    restart: unless-stopped
+    command: ["milvus", "run", "standalone"]
+    security_opt:
+      - seccomp:unconfined
+    environment:
+      ETCD_ENDPOINTS: etcd:2379
+      MINIO_ADDRESS: minio:9000
+      MINIO_ACCESS_KEY_ID: ${MINIO_ROOT_USER:?Run scripts/configure-stepfun-api-key.cmd first}
+      MINIO_SECRET_ACCESS_KEY: ${MINIO_ROOT_PASSWORD:?Run scripts/configure-stepfun-api-key.cmd first}
+    volumes:
+      - agentops-milvus-data:/var/lib/milvus
+    ports:
+      - "127.0.0.1:${MILVUS_HOST_PORT:-19530}:19530"
+    expose:
+      - "9091"
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:9091/healthz"]
+      interval: 30s
+      timeout: 20s
+      retries: 5
+      start_period: 90s
+    depends_on:
+      etcd:
+        condition: service_healthy
+      minio:
+        condition: service_healthy
+    networks:
+      - agentops-infra
+
+  backend:
+    image: agentops/backend:local
+    build:
+      context: ..
+      dockerfile: deploy/backend.Dockerfile
+    restart: unless-stopped
+    env_file:
+      - ${AGENTOPS_ENV_FILE:-../.env.local}
+    environment:
+      SERVER_PORT: "8080"
+      DB_URL: "jdbc:mysql://host.docker.internal:3306/Ops?useUnicode=true&characterEncoding=utf8&serverTimezone=UTC&allowPublicKeyRetrieval=true&useSSL=false"
+      REDIS_HOST: host.docker.internal
+      MILVUS_HOST: milvus
+      MILVUS_PORT: "19530"
+      MILVUS_INITIALIZE_SCHEMA: "true"
+      AI_EMBEDDING_CACHE: /home/agentops/.agentops/models
+      WEB_ORIGIN: "http://localhost:${FRONTEND_HOST_PORT:-5173}"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    volumes:
+      - agentops-model-cache:/home/agentops/.agentops/models
+    ports:
+      - "127.0.0.1:${BACKEND_HOST_PORT:-8080}:8080"
+    healthcheck:
+      test: ["CMD", "curl", "--fail", "--silent", "http://127.0.0.1:8080/actuator/health/readiness"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 5m
+    depends_on:
+      milvus:
+        condition: service_healthy
+    networks:
+      - agentops-infra
+
+  frontend:
+    image: agentops/frontend:local
+    build:
+      context: ..
+      dockerfile: deploy/frontend.Dockerfile
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:${FRONTEND_HOST_PORT:-5173}:80"
+    healthcheck:
+      test: ["CMD", "wget", "--quiet", "--spider", "http://127.0.0.1/"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+    depends_on:
+      backend:
+        condition: service_healthy
+    networks:
+      - agentops-infra
+
+  redis:
+    image: redis:8.4.0-alpine
+    profiles:
+      - bundled-redis
+    restart: unless-stopped
+    command:
+      - redis-server
+      - --appendonly
+      - "yes"
+      - --save
+      - "60"
+      - "1000"
+      - --maxmemory-policy
+      - noeviction
+    volumes:
+      - agentops-redis-data:/data
+    ports:
+      - "127.0.0.1:${REDIS_HOST_PORT:-16379}:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 5s
+    networks:
+      - agentops-infra
+
+  prometheus:
+    image: prom/prometheus:v3.11.2-distroless
+    profiles:
+      - observability
+    restart: unless-stopped
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+      - --storage.tsdb.retention.time=15d
+      - --web.enable-lifecycle
+    ports:
+      - "127.0.0.1:${PROMETHEUS_HOST_PORT:-9090}:9090"
+    volumes:
+      - ./prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./prometheus/metrics-token:/run/secrets/agentops-metrics-token:ro
+      - agentops-prometheus-data:/prometheus
+    networks:
+      - agentops-infra
+    depends_on:
+      backend:
+        condition: service_healthy
+
+  grafana:
+    image: grafana/grafana:13.0.1-security-01
+    profiles:
+      - observability
+    restart: unless-stopped
+    environment:
+      GF_AUTH_ANONYMOUS_ENABLED: "true"
+      GF_AUTH_ANONYMOUS_ORG_ROLE: Viewer
+      GF_AUTH_DISABLE_LOGIN_FORM: "true"
+      GF_SECURITY_DISABLE_INITIAL_ADMIN_CREATION: "true"
+      GF_USERS_ALLOW_SIGN_UP: "false"
+    ports:
+      - "127.0.0.1:${GRAFANA_HOST_PORT:-13000}:3000"
+    volumes:
+      - ./grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./grafana/dashboards:/var/lib/grafana/dashboards:ro
+      - agentops-grafana-data:/var/lib/grafana
+    depends_on:
+      - prometheus
+    networks:
+      - agentops-infra
+
+volumes:
+  agentops-etcd-data:
+    name: agentops-etcd-data
+  agentops-minio-data:
+    name: agentops-minio-data
+  agentops-milvus-data:
+    name: agentops-milvus-data
+  agentops-redis-data:
+    name: agentops-redis-data
+  agentops-prometheus-data:
+    name: agentops-prometheus-data
+  agentops-grafana-data:
+    name: agentops-grafana-data
+  agentops-model-cache:
+    name: agentops-model-cache
+
+networks:
+  agentops-infra:
+    name: agentops-infra

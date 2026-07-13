@@ -1,0 +1,74 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.txnyz.agentops.audit.infrastructure.persistence.AuditMapper">
+    <resultMap id="auditEvent" type="com.txnyz.agentops.audit.domain.AuditEvent">
+        <constructor>
+            <arg column="id" javaType="_long"/>
+            <arg column="actor_id" javaType="java.lang.String"/>
+            <arg column="actor_name" javaType="java.lang.String"/>
+            <arg column="actor_department_id" javaType="java.lang.String"/>
+            <arg column="actor_type" javaType="com.txnyz.agentops.audit.domain.AuditActorType"/>
+            <arg column="category" javaType="java.lang.String"/>
+            <arg column="action" javaType="java.lang.String"/>
+            <arg column="resource_type" javaType="java.lang.String"/>
+            <arg column="resource_id" javaType="java.lang.String"/>
+            <arg column="outcome" javaType="com.txnyz.agentops.audit.domain.AuditOutcome"/>
+            <arg column="error_code" javaType="java.lang.String"/>
+            <arg column="trace_id" javaType="java.lang.String"/>
+            <arg column="summary" javaType="java.lang.String"/>
+            <arg column="occurred_at" javaType="java.time.Instant"/>
+        </constructor>
+    </resultMap>
+
+    <sql id="auditColumns">
+        ae.id, ae.actor_id, COALESCE(u.display_name, ae.actor_username, '系统') AS actor_name,
+        ae.actor_department_id, ae.actor_type, ae.category, ae.action, ae.resource_type,
+        ae.resource_id, ae.outcome, ae.error_code, ae.trace_id,
+        COALESCE(JSON_UNQUOTE(JSON_EXTRACT(ae.details_json, '$.summary')), ae.action) AS summary,
+        ae.occurred_at
+    </sql>
+
+    <sql id="auditFilters">
+        <if test="q.scope.name() == 'DEPARTMENT'">
+            AND ae.actor_department_id = #{q.departmentId}
+        </if>
+        <if test="q.outcome != null">AND ae.outcome = #{q.outcome}</if>
+        <if test="q.category != null">AND ae.category = #{q.category}</if>
+        <if test="q.keyword != null">
+            AND (ae.actor_username LIKE CONCAT('%', #{q.keyword}, '%')
+                OR ae.action LIKE CONCAT('%', #{q.keyword}, '%')
+                OR ae.resource_type LIKE CONCAT('%', #{q.keyword}, '%')
+                OR ae.resource_id LIKE CONCAT('%', #{q.keyword}, '%')
+                OR JSON_UNQUOTE(JSON_EXTRACT(ae.details_json, '$.summary')) LIKE CONCAT('%', #{q.keyword}, '%'))
+        </if>
+    </sql>
+
+    <insert id="insert">
+        INSERT INTO audit_events (
+            actor_id, actor_username, actor_department_id, actor_type, category, action,
+            resource_type, resource_id, outcome, error_code, trace_id, details_json, occurred_at
+        ) VALUES (
+            #{event.actorId}, #{event.actorName}, #{event.actorDepartmentId}, #{event.actorType},
+            #{event.category}, #{event.action}, #{event.resourceType}, #{event.resourceId},
+            #{event.outcome}, #{event.errorCode}, #{event.traceId},
+            JSON_OBJECT('summary', #{event.summary}), #{event.occurredAt}
+        )
+    </insert>
+
+    <select id="list" resultMap="auditEvent">
+        SELECT <include refid="auditColumns"/>
+        FROM audit_events ae
+        LEFT JOIN users u ON u.id = ae.actor_id
+        WHERE 1 = 1
+        <include refid="auditFilters"/>
+        ORDER BY ae.occurred_at DESC, ae.id DESC
+        LIMIT #{q.limit} OFFSET #{q.offset}
+    </select>
+
+    <select id="count" resultType="long">
+        SELECT COUNT(*)
+        FROM audit_events ae
+        WHERE 1 = 1
+        <include refid="auditFilters"/>
+    </select>
+</mapper>

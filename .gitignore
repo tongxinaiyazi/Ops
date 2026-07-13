@@ -1,0 +1,52 @@
+HELP.md
+target/
+.mvn/wrapper/maven-wrapper.jar
+!**/src/main/**/target/
+!**/src/test/**/target/
+
+### STS ###
+.apt_generated
+.classpath
+.factorypath
+.project
+.settings
+.springBeans
+.sts4-cache
+
+### IntelliJ IDEA ###
+.idea
+*.iws
+*.iml
+*.ipr
+
+### NetBeans ###
+/nbproject/private/
+/nbbuild/
+/dist/
+/nbdist/
+/.nb-gradle/
+build/
+!**/src/main/**/build/
+!**/src/test/**/build/
+
+### VS Code ###
+.vscode/
+
+### Local secrets and generated frontend artifacts ###
+.env
+.env.local
+!.env.example
+web/node_modules/
+web/dist/
+web/coverage/
+web/playwright-report/
+web/test-results/
+.playwright-cli/
+deploy/prometheus/metrics-token
+output/
+
+### Runtime data ###
+data/
+uploads/
+deploy/data/
+*.log

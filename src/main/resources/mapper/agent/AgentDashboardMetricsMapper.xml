@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.txnyz.agentops.agent.infrastructure.persistence.AgentDashboardMetricsMapper">
+    <resultMap id="runCounts" type="com.txnyz.agentops.audit.application.AgentRunMetricsPort$RunCounts">
+        <constructor>
+            <arg column="completed_runs" javaType="_long"/>
+            <arg column="terminal_runs" javaType="_long"/>
+        </constructor>
+    </resultMap>
+
+    <select id="countTerminalRuns" resultMap="runCounts">
+        SELECT
+            COALESCE(SUM(CASE WHEN state = 'COMPLETED' THEN 1 ELSE 0 END), 0) AS completed_runs,
+            COUNT(*) AS terminal_runs
+        FROM agent_runs
+        WHERE created_at &gt;= #{since}
+          AND state IN ('COMPLETED', 'FAILED', 'TIMED_OUT')
+          AND (#{admin} = TRUE OR owner_id = #{userId})
+    </select>
+</mapper>

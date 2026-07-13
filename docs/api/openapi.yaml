@@ -1,0 +1,738 @@
+openapi: 3.1.0
+info:
+  title: 智维云 AgentOps API
+  version: 1.0.0
+  description: 企业 IT 服务台、权限感知 RAG 与受控 Agent 的版本化 HTTP 契约。
+servers:
+  - url: http://localhost:8080
+    description: 本地开发
+security:
+  - bearerAuth: []
+tags:
+  - name: Auth
+  - name: Users
+  - name: Tickets
+  - name: Knowledge
+  - name: RAG
+  - name: Agent
+  - name: Audit
+paths:
+  /api/v1/auth/login:
+    post:
+      tags: [Auth]
+      summary: 登录并设置 HttpOnly Refresh Cookie
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/LoginRequest'
+      responses:
+        '200':
+          description: 登录成功
+          headers:
+            Set-Cookie:
+              schema: {type: string}
+              description: HttpOnly、SameSite=Strict 的 refresh cookie
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/SessionResponse'}
+        '401': {$ref: '#/components/responses/Problem'}
+        '429': {$ref: '#/components/responses/Problem'}
+  /api/v1/auth/refresh:
+    post:
+      tags: [Auth]
+      summary: 轮换 Refresh Token 并签发新 Access Token
+      security: []
+      responses:
+        '200':
+          description: 轮换成功
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/SessionResponse'}
+        '401': {$ref: '#/components/responses/Problem'}
+  /api/v1/auth/logout:
+    post:
+      tags: [Auth]
+      summary: 撤销 Refresh Session
+      security: []
+      responses:
+        '204': {description: 已幂等退出}
+        '403': {$ref: '#/components/responses/Problem'}
+  /api/v1/auth/me:
+    get:
+      tags: [Auth]
+      summary: 当前用户
+      responses:
+        '200':
+          description: 当前身份与服务端权限
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/UserProfile'}
+        '401': {$ref: '#/components/responses/Problem'}
+  /api/v1/users/assignees:
+    get:
+      tags: [Tickets]
+      summary: 可指派的活动工程师目录
+      responses:
+        '200':
+          description: 管理员为全局范围，工程师为部门范围，最多 100 条
+          content:
+            application/json:
+              schema:
+                type: array
+                items: {$ref: '#/components/schemas/AssignableUser'}
+        '403': {$ref: '#/components/responses/Problem'}
+  /api/v1/users/directory:
+    get:
+      tags: [Users]
+      summary: 分页查询权限范围内的用户目录
+      description: 仅 ADMIN 角色或具备 SYSTEM_ADMIN 权限的主体可查询；工程师和普通员工无权枚举用户。
+      parameters:
+        - {$ref: '#/components/parameters/Page'}
+        - {$ref: '#/components/parameters/Size'}
+        - name: keyword
+          in: query
+          schema: {type: string, maxLength: 100}
+        - name: status
+          in: query
+          schema: {type: string, enum: [ACTIVE, LOCKED, DISABLED]}
+        - name: role
+          in: query
+          schema: {type: string, pattern: '^[A-Za-z][A-Za-z0-9_]{0,63}$'}
+      responses:
+        '200':
+          description: 管理范围内的用户分页
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/UserDirectoryPage'}
+        '403': {$ref: '#/components/responses/Problem'}
+  /api/v1/dashboard/summary:
+    get:
+      tags: [Tickets]
+      summary: 权限范围内的运营摘要
+      responses:
+        '200':
+          description: 实时聚合指标
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Dashboard'}
+  /api/v1/tickets:
+    post:
+      tags: [Tickets]
+      summary: 幂等创建工单
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/CreateTicketRequest'}
+      responses:
+        '201':
+          description: 已创建
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/TicketDetail'}
+        '400': {$ref: '#/components/responses/Problem'}
+        '409': {$ref: '#/components/responses/Problem'}
+    get:
+      tags: [Tickets]
+      summary: 分页查询可见工单
+      parameters:
+        - {$ref: '#/components/parameters/Page'}
+        - {$ref: '#/components/parameters/Size'}
+        - name: queue
+          in: query
+          description: 工单工作队列；数据范围仍由当前用户身份决定
+          schema:
+            type: string
+            enum: [ALL, REQUESTED_BY_ME, ASSIGNED_TO_ME, UNASSIGNED, SLA_RISK]
+            default: ALL
+        - name: status
+          in: query
+          schema: {$ref: '#/components/schemas/TicketStatus'}
+        - {name: keyword, in: query, schema: {type: string}}
+        - {name: sort, in: query, schema: {type: string, enum: [updatedAt, createdAt, slaDueAt, priority], default: updatedAt}}
+        - {name: direction, in: query, schema: {type: string, enum: [asc, desc], default: desc}}
+      responses:
+        '200':
+          description: 权限裁剪后的分页结果
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/TicketPage'}
+        '400': {$ref: '#/components/responses/Problem'}
+  /api/v1/tickets/categories:
+    get:
+      tags: [Tickets]
+      summary: 启用的工单分类
+      responses:
+        '200':
+          description: 有界参考数据
+          content:
+            application/json:
+              schema:
+                type: array
+                items: {$ref: '#/components/schemas/TicketCategory'}
+  /api/v1/tickets/{id}:
+    get:
+      tags: [Tickets]
+      summary: 工单详情与活动时间线
+      parameters:
+        - {$ref: '#/components/parameters/ResourceId'}
+      responses:
+        '200':
+          description: 可见工单
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/TicketDetail'}
+        '404': {$ref: '#/components/responses/Problem'}
+  /api/v1/tickets/{id}/status:
+    patch:
+      tags: [Tickets]
+      summary: 使用乐观锁推进工单状态
+      parameters:
+        - {$ref: '#/components/parameters/ResourceId'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/ChangeStatusRequest'}
+      responses:
+        '200':
+          description: 状态已更新
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/TicketDetail'}
+        '409': {$ref: '#/components/responses/Problem'}
+        '422': {$ref: '#/components/responses/Problem'}
+  /api/v1/tickets/{id}/assignee:
+    patch:
+      tags: [Tickets]
+      summary: 指派同部门活动工程师
+      parameters:
+        - {$ref: '#/components/parameters/ResourceId'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/AssignTicketRequest'}
+      responses:
+        '200':
+          description: 指派成功
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/TicketDetail'}
+        '403': {$ref: '#/components/responses/Problem'}
+        '409': {$ref: '#/components/responses/Problem'}
+  /api/v1/tickets/{id}/comments:
+    post:
+      tags: [Tickets]
+      summary: 添加工单活动评论
+      parameters:
+        - {$ref: '#/components/parameters/ResourceId'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [body]
+              properties:
+                body: {type: string, minLength: 1, maxLength: 5000}
+      responses:
+        '204': {description: 已添加}
+        '404': {$ref: '#/components/responses/Problem'}
+  /api/v1/knowledge/documents:
+    post:
+      tags: [Knowledge]
+      summary: 创建知识草稿及首版本
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/CreateDocumentRequest'}
+      responses:
+        '201':
+          description: 草稿已创建
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/KnowledgeDocument'}
+        '403': {$ref: '#/components/responses/Problem'}
+    get:
+      tags: [Knowledge]
+      summary: 分页查询权限范围内知识
+      parameters:
+        - {$ref: '#/components/parameters/Page'}
+        - {$ref: '#/components/parameters/Size'}
+        - {name: status, in: query, schema: {type: string}}
+        - {name: keyword, in: query, schema: {type: string}}
+      responses:
+        '200':
+          description: 分页结果
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/KnowledgePage'}
+  /api/v1/knowledge/documents/{id}/publish:
+    post:
+      tags: [Knowledge]
+      summary: 提交索引并在全部成功后发布
+      parameters:
+        - {$ref: '#/components/parameters/ResourceId'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [version]
+              properties:
+                version: {type: integer, format: int64, minimum: 0}
+      responses:
+        '202':
+          description: 索引任务已持久化
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [jobId, status]
+                properties:
+                  jobId: {type: string}
+                  status: {type: string, const: PENDING}
+        '409': {$ref: '#/components/responses/Problem'}
+  /api/v1/rag/search:
+    get:
+      tags: [RAG]
+      summary: 权限感知语义检索
+      parameters:
+        - name: query
+          in: query
+          required: true
+          schema: {type: string, minLength: 2, maxLength: 1000}
+      responses:
+        '200':
+          description: Milvus 召回并经 MySQL 二次授权后的证据
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/RagSearchResponse'}
+        '503': {$ref: '#/components/responses/Problem'}
+  /api/v1/agent/conversations:
+    get:
+      tags: [Agent]
+      summary: 当前用户的 Agent 会话
+      parameters:
+        - {$ref: '#/components/parameters/Page'}
+        - {$ref: '#/components/parameters/Size'}
+      responses:
+        '200':
+          description: 所有者范围分页结果
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ConversationPage'}
+  /api/v1/agent/runs:
+    post:
+      tags: [Agent]
+      summary: 幂等启动受控 Agent Run
+      parameters:
+        - {$ref: '#/components/parameters/IdempotencyKey'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/StartRunRequest'}
+      responses:
+        '202':
+          description: 已进入队列
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/RunCreatedResponse'}
+        '409': {$ref: '#/components/responses/Problem'}
+        '503': {$ref: '#/components/responses/Problem'}
+  /api/v1/agent/runs/{runId}/events:
+    get:
+      tags: [Agent]
+      summary: Agent Run SSE 事件流
+      description: >-
+        只接受 Authorization Header。事件包括 run.started、assistant.delta、tool.started、
+        tool.completed、citation.added、proposal.created、run.waiting_confirmation、
+        run.completed、run.failed 与 heartbeat；不返回隐藏思维链。
+      parameters:
+        - name: runId
+          in: path
+          required: true
+          schema: {type: string}
+        - name: Last-Event-ID
+          in: header
+          required: false
+          schema: {type: string, pattern: '^[0-9]+$'}
+      responses:
+        '200':
+          description: 可恢复的状态事件流
+          content:
+            text/event-stream:
+              schema: {type: string}
+        '404': {$ref: '#/components/responses/Problem'}
+  /api/v1/agent/action-proposals/{id}/confirm:
+    post:
+      tags: [Agent]
+      summary: 锁定、重校验并幂等执行提案
+      parameters:
+        - {$ref: '#/components/parameters/ResourceId'}
+        - {$ref: '#/components/parameters/IdempotencyKey'}
+      responses:
+        '200':
+          description: 已执行或返回原执行结果
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Proposal'}
+        '409': {$ref: '#/components/responses/Problem'}
+        '410': {$ref: '#/components/responses/Problem'}
+  /api/v1/agent/action-proposals/{id}/reject:
+    post:
+      tags: [Agent]
+      summary: 拒绝待确认提案
+      parameters:
+        - {$ref: '#/components/parameters/ResourceId'}
+      responses:
+        '200':
+          description: 已拒绝
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Proposal'}
+        '409': {$ref: '#/components/responses/Problem'}
+  /api/v1/audit/events:
+    get:
+      tags: [Audit]
+      summary: 分页查询脱敏审计事件
+      parameters:
+        - {$ref: '#/components/parameters/Page'}
+        - {$ref: '#/components/parameters/Size'}
+        - {name: keyword, in: query, schema: {type: string, maxLength: 100}}
+        - {name: result, in: query, schema: {type: string, enum: [SUCCESS, FAILED, DENIED]}}
+        - {name: category, in: query, schema: {type: string, pattern: '^[A-Z][A-Z0-9_]{0,49}$'}}
+      responses:
+        '200':
+          description: 管理员或 SYSTEM_ADMIN 为全局范围，其他获授 AUDIT_READ 的主体为本部门范围
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/AuditPage'}
+        '403': {$ref: '#/components/responses/Problem'}
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+  parameters:
+    IdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      required: true
+      schema: {type: string, minLength: 8, maxLength: 100, pattern: '^[A-Za-z0-9._:-]+$'}
+    ResourceId:
+      name: id
+      in: path
+      required: true
+      schema: {type: string}
+    Page:
+      name: page
+      in: query
+      schema: {type: integer, minimum: 0, default: 0}
+    Size:
+      name: size
+      in: query
+      schema: {type: integer, minimum: 1, maximum: 100, default: 20}
+  responses:
+    Problem:
+      description: RFC 9457 Problem Details，包含稳定业务错误码与 traceId
+      content:
+        application/problem+json:
+          schema: {$ref: '#/components/schemas/Problem'}
+  schemas:
+    Problem:
+      type: object
+      required: [type, title, status, detail, code]
+      properties:
+        type: {type: string, format: uri}
+        title: {type: string}
+        status: {type: integer}
+        detail: {type: string}
+        code: {type: string}
+        traceId: {type: [string, 'null']}
+        fieldErrors:
+          type: object
+          additionalProperties: {type: string}
+    LoginRequest:
+      type: object
+      required: [username, password]
+      properties:
+        username: {type: string, maxLength: 64}
+        password: {type: string, format: password, minLength: 8, maxLength: 128, writeOnly: true}
+    SessionResponse:
+      type: object
+      required: [accessToken, expiresAt, user]
+      properties:
+        accessToken: {type: string, writeOnly: true}
+        expiresAt: {type: string, format: date-time}
+        user: {$ref: '#/components/schemas/UserProfile'}
+    UserProfile:
+      type: object
+      required: [id, username, displayName, departmentId, departmentName, roles, permissions]
+      properties:
+        id: {type: string}
+        username: {type: string}
+        displayName: {type: string}
+        departmentId: {type: string}
+        departmentName: {type: string}
+        roles: {type: array, items: {type: string}, uniqueItems: true}
+        permissions: {type: array, items: {type: string}, uniqueItems: true}
+    AssignableUser:
+      type: object
+      required: [id, displayName, departmentId, departmentName]
+      properties:
+        id: {type: string}
+        displayName: {type: string}
+        departmentId: {type: string}
+        departmentName: {type: string}
+    UserDirectoryItem:
+      type: object
+      required:
+        - id
+        - username
+        - displayName
+        - email
+        - departmentId
+        - departmentName
+        - status
+        - roles
+        - permissions
+        - lastLoginAt
+        - createdAt
+      properties:
+        id: {type: string}
+        username: {type: string}
+        displayName: {type: string}
+        email: {type: string, format: email}
+        departmentId: {type: string}
+        departmentName: {type: string}
+        status: {type: string, enum: [ACTIVE, LOCKED, DISABLED]}
+        roles: {type: array, items: {type: string}, uniqueItems: true}
+        permissions: {type: array, items: {type: string}, uniqueItems: true}
+        lastLoginAt: {type: [string, 'null'], format: date-time}
+        createdAt: {type: string, format: date-time}
+    UserDirectoryPage:
+      type: object
+      required: [items, page, size, total, totalPages]
+      properties:
+        items: {type: array, items: {$ref: '#/components/schemas/UserDirectoryItem'}}
+        page: {type: integer}
+        size: {type: integer}
+        total: {type: integer, format: int64}
+        totalPages: {type: integer}
+    TicketStatus:
+      type: string
+      enum: [OPEN, ASSIGNED, IN_PROGRESS, WAITING_REQUESTER, RESOLVED, CLOSED, CANCELLED]
+    TicketPriority:
+      type: string
+      enum: [LOW, MEDIUM, HIGH, URGENT]
+    CreateTicketRequest:
+      type: object
+      required: [title, description, categoryId]
+      properties:
+        title: {type: string, minLength: 1, maxLength: 200}
+        description: {type: string, minLength: 1, maxLength: 10000}
+        categoryId: {type: string, minLength: 1}
+        priority: {$ref: '#/components/schemas/TicketPriority'}
+    ChangeStatusRequest:
+      type: object
+      required: [status, version]
+      properties:
+        status: {$ref: '#/components/schemas/TicketStatus'}
+        version: {type: integer, format: int64, minimum: 0}
+        comment: {type: [string, 'null'], maxLength: 2000}
+    AssignTicketRequest:
+      type: object
+      required: [assigneeId, version]
+      properties:
+        assigneeId: {type: string, minLength: 1}
+        version: {type: integer, format: int64, minimum: 0}
+    TicketCategory:
+      type: object
+      required: [id, code, name, description, defaultPriority, targetMinutes]
+      properties:
+        id: {type: string}
+        code: {type: string}
+        name: {type: string}
+        description: {type: string}
+        defaultPriority: {$ref: '#/components/schemas/TicketPriority'}
+        targetMinutes: {type: integer, minimum: 1, maximum: 525600}
+    TicketSummary:
+      type: object
+      required: [id, code, title, status, priority, version]
+      properties:
+        id: {type: string}
+        code: {type: string}
+        title: {type: string}
+        status: {$ref: '#/components/schemas/TicketStatus'}
+        priority: {$ref: '#/components/schemas/TicketPriority'}
+        categoryName: {type: string}
+        requesterName: {type: string}
+        assigneeName: {type: [string, 'null']}
+        slaDueAt: {type: string, format: date-time}
+        updatedAt: {type: string, format: date-time}
+        version: {type: integer, format: int64}
+    TicketDetail:
+      allOf:
+        - {$ref: '#/components/schemas/TicketSummary'}
+        - type: object
+          properties:
+            description: {type: string}
+            requesterDepartmentName: {type: string}
+            createdAt: {type: string, format: date-time}
+            resolvedAt: {type: [string, 'null'], format: date-time}
+            activities:
+              type: array
+              items:
+                type: object
+                properties:
+                  id: {type: string}
+                  type: {type: string}
+                  actorName: {type: string}
+                  summary: {type: [string, 'null']}
+                  occurredAt: {type: string, format: date-time}
+    TicketPage:
+      type: object
+      properties:
+        items: {type: array, items: {$ref: '#/components/schemas/TicketSummary'}}
+        page: {type: integer}
+        size: {type: integer}
+        total: {type: integer, format: int64}
+        totalPages: {type: integer}
+    Dashboard:
+      type: object
+      properties:
+        workspaceMode: {type: string, enum: [EMPLOYEE, ENGINEER, ADMIN]}
+        scopeLabel: {type: string}
+        openTickets: {type: integer, format: int64}
+        slaAtRiskTickets: {type: integer, format: int64}
+        unassignedTickets: {type: integer, format: int64}
+        assignedToMeTickets: {type: integer, format: int64}
+        waitingRequesterTickets: {type: integer, format: int64}
+        resolvedLast7Days: {type: integer, format: int64}
+        publishedDocuments: {type: integer, format: int64}
+        agentSuccessRate: {type: number, format: double}
+        dailyTrend: {type: array, items: {type: object}}
+        recentTickets: {type: array, items: {$ref: '#/components/schemas/TicketSummary'}}
+    CreateDocumentRequest:
+      type: object
+      required: [title, originalFilename, content, visibility]
+      properties:
+        title: {type: string, minLength: 1, maxLength: 200}
+        originalFilename: {type: string, minLength: 1, maxLength: 255}
+        content: {type: string, minLength: 1, maxLength: 200000}
+        visibility: {type: string, enum: [PRIVATE, DEPARTMENT, ORGANIZATION]}
+    KnowledgeDocument:
+      type: object
+      properties:
+        id: {type: string}
+        title: {type: string}
+        categoryName: {type: string}
+        status: {type: string}
+        activeVersion: {type: [integer, 'null']}
+        visibility: {type: string}
+        ownerName: {type: string}
+        updatedAt: {type: string, format: date-time}
+        indexedAt: {type: [string, 'null'], format: date-time}
+        version: {type: integer, format: int64}
+    KnowledgePage:
+      type: object
+      properties:
+        items: {type: array, items: {$ref: '#/components/schemas/KnowledgeDocument'}}
+        page: {type: integer}
+        size: {type: integer}
+        total: {type: integer, format: int64}
+        totalPages: {type: integer}
+    Evidence:
+      type: object
+      required: [chunkId, documentId, documentTitle, version, location, content, score]
+      properties:
+        chunkId: {type: string}
+        documentId: {type: string}
+        documentTitle: {type: string}
+        version: {type: integer}
+        location: {type: string}
+        content: {type: string}
+        score: {type: number, format: double}
+    RagSearchResponse:
+      type: object
+      required: [sufficientEvidence, evidence]
+      properties:
+        sufficientEvidence: {type: boolean}
+        evidence: {type: array, items: {$ref: '#/components/schemas/Evidence'}}
+    StartRunRequest:
+      type: object
+      required: [message]
+      properties:
+        conversationId: {type: [string, 'null']}
+        message: {type: string, minLength: 1, maxLength: 4000}
+    RunCreatedResponse:
+      type: object
+      required: [runId, conversationId, status]
+      properties:
+        runId: {type: string}
+        conversationId: {type: string}
+        status: {$ref: '#/components/schemas/AgentRunStatus'}
+    AgentRunStatus:
+      type: string
+      enum: [QUEUED, RUNNING, WAITING_CONFIRMATION, COMPLETED, FAILED, CANCELLED, TIMED_OUT]
+    ConversationPage:
+      type: object
+      properties:
+        items:
+          type: array
+          items:
+            type: object
+            properties:
+              id: {type: string}
+              title: {type: string}
+              updatedAt: {type: string, format: date-time}
+              lastRunStatus: {type: [string, 'null']}
+        page: {type: integer}
+        size: {type: integer}
+        total: {type: integer, format: int64}
+        totalPages: {type: integer}
+    Proposal:
+      type: object
+      required: [id, runId, actionType, payload, payloadHash, expiresAt, status]
+      properties:
+        id: {type: string}
+        runId: {type: string}
+        actionType: {type: string, const: CREATE_TICKET}
+        payload: {type: object, additionalProperties: true}
+        payloadHash: {type: string, pattern: '^[0-9a-f]{64}$'}
+        expiresAt: {type: string, format: date-time}
+        status: {type: string, enum: [PENDING, CONFIRMED, REJECTED, EXPIRED, EXECUTED, FAILED]}
+        executedResourceId: {type: [string, 'null']}
+    AuditPage:
+      type: object
+      properties:
+        items:
+          type: array
+          items:
+            type: object
+            properties:
+              id: {type: string}
+              occurredAt: {type: string, format: date-time}
+              actorName: {type: string}
+              actorType: {type: string, enum: [USER, AGENT, SYSTEM]}
+              action: {type: string}
+              resourceType: {type: string}
+              resourceId: {type: string}
+              result: {type: string, enum: [SUCCESS, FAILED, DENIED]}
+              traceId: {type: [string, 'null']}
+              summary: {type: string}
+        page: {type: integer}
+        size: {type: integer}
+        total: {type: integer, format: int64}
+        totalPages: {type: integer}

@@ -1,0 +1,271 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.txnyz.agentops.ticket.infrastructure.persistence.TicketMapper">
+    <resultMap id="category" type="com.txnyz.agentops.ticket.application.TicketRepository$Category">
+        <constructor>
+            <arg column="id" javaType="java.lang.String"/>
+            <arg column="code" javaType="java.lang.String"/>
+            <arg column="name" javaType="java.lang.String"/>
+            <arg column="description" javaType="java.lang.String"/>
+            <arg column="default_priority" javaType="com.txnyz.agentops.ticket.domain.TicketPriority"/>
+            <arg column="target_minutes" javaType="_int"/>
+        </constructor>
+    </resultMap>
+
+    <resultMap id="ticket" type="com.txnyz.agentops.ticket.domain.Ticket">
+        <constructor>
+            <arg column="id" javaType="java.lang.String"/>
+            <arg column="ticket_no" javaType="java.lang.String"/>
+            <arg column="title" javaType="java.lang.String"/>
+            <arg column="description" javaType="java.lang.String"/>
+            <arg column="category_id" javaType="java.lang.String"/>
+            <arg column="category_name" javaType="java.lang.String"/>
+            <arg column="priority" javaType="com.txnyz.agentops.ticket.domain.TicketPriority"/>
+            <arg column="status" javaType="com.txnyz.agentops.ticket.domain.TicketStatus"/>
+            <arg column="requester_id" javaType="java.lang.String"/>
+            <arg column="requester_name" javaType="java.lang.String"/>
+            <arg column="requester_department_id" javaType="java.lang.String"/>
+            <arg column="requester_department_name" javaType="java.lang.String"/>
+            <arg column="assignee_id" javaType="java.lang.String"/>
+            <arg column="assignee_name" javaType="java.lang.String"/>
+            <arg column="sla_due_at" javaType="java.time.Instant"/>
+            <arg column="resolved_at" javaType="java.time.Instant"/>
+            <arg column="created_at" javaType="java.time.Instant"/>
+            <arg column="updated_at" javaType="java.time.Instant"/>
+            <arg column="version" javaType="_long"/>
+        </constructor>
+    </resultMap>
+
+    <resultMap id="activity" type="com.txnyz.agentops.ticket.application.TicketRepository$Activity">
+        <constructor>
+            <arg column="id" javaType="java.lang.String"/>
+            <arg column="ticket_id" javaType="java.lang.String"/>
+            <arg column="actor_id" javaType="java.lang.String"/>
+            <arg column="actor_name" javaType="java.lang.String"/>
+            <arg column="activity_type" javaType="java.lang.String"/>
+            <arg column="from_status" javaType="com.txnyz.agentops.ticket.domain.TicketStatus"/>
+            <arg column="to_status" javaType="com.txnyz.agentops.ticket.domain.TicketStatus"/>
+            <arg column="body" javaType="java.lang.String"/>
+            <arg column="created_at" javaType="java.time.Instant"/>
+        </constructor>
+    </resultMap>
+
+    <sql id="ticketColumns">
+        t.id, t.ticket_no, t.title, t.description, t.category_id, c.name AS category_name,
+        t.priority, t.status, t.requester_id, requester.display_name AS requester_name,
+        t.requester_department_id, d.name AS requester_department_name,
+        t.assignee_id, assignee.display_name AS assignee_name, t.sla_due_at,
+        t.resolved_at, t.created_at, t.updated_at, t.version
+    </sql>
+
+    <sql id="ticketJoins">
+        FROM tickets t
+        JOIN ticket_categories c ON c.id = t.category_id
+        JOIN users requester ON requester.id = t.requester_id
+        JOIN departments d ON d.id = t.requester_department_id
+        LEFT JOIN users assignee ON assignee.id = t.assignee_id
+    </sql>
+
+    <sql id="scopeFilter">
+        <choose>
+            <when test="q.scope.name() == 'OWN'">
+                AND t.requester_id = #{q.userId}
+            </when>
+            <when test="q.scope.name() == 'DEPARTMENT'">
+                AND t.requester_department_id = #{q.departmentId}
+            </when>
+        </choose>
+    </sql>
+
+    <sql id="queueFilter">
+        <choose>
+            <when test="q.queue.name() == 'REQUESTED_BY_ME'">
+                AND t.requester_id = #{q.userId}
+            </when>
+            <when test="q.queue.name() == 'ASSIGNED_TO_ME'">
+                AND t.assignee_id = #{q.userId}
+            </when>
+            <when test="q.queue.name() == 'UNASSIGNED'">
+                AND t.assignee_id IS NULL
+                AND t.status NOT IN ('RESOLVED', 'CLOSED', 'CANCELLED')
+            </when>
+            <when test="q.queue.name() == 'SLA_RISK'">
+                AND t.status NOT IN ('RESOLVED', 'CLOSED', 'CANCELLED')
+                AND t.sla_due_at &lt;= #{q.slaRiskAt}
+            </when>
+        </choose>
+    </sql>
+
+    <select id="findCategory" resultMap="category">
+        SELECT id, code, name, COALESCE(description, '') AS description,
+               default_priority, target_minutes
+        FROM ticket_categories
+        WHERE id = #{id} AND enabled = TRUE
+        LIMIT 1
+    </select>
+
+    <select id="listCategories" resultMap="category">
+        SELECT id, code, name, COALESCE(description, '') AS description,
+               default_priority, target_minutes
+        FROM ticket_categories
+        WHERE enabled = TRUE
+        ORDER BY sort_order, name
+        LIMIT 100
+    </select>
+
+    <insert id="insertTicket">
+        INSERT INTO tickets (
+            id, ticket_no, title, description, category_id, priority, status,
+            requester_id, requester_department_id, assignee_id, sla_due_at,
+            resolved_at, source, version, created_at, updated_at
+        ) VALUES (
+            #{ticket.id}, #{ticket.ticketNo}, #{ticket.title}, #{ticket.description},
+            #{ticket.categoryId}, #{ticket.priority}, #{ticket.status}, #{ticket.requesterId},
+            #{ticket.requesterDepartmentId}, #{ticket.assigneeId}, #{ticket.slaDueAt},
+            #{ticket.resolvedAt}, #{source}, #{ticket.version}, #{ticket.createdAt}, #{ticket.updatedAt}
+        )
+    </insert>
+
+    <select id="findById" resultMap="ticket">
+        SELECT <include refid="ticketColumns"/> <include refid="ticketJoins"/>
+        WHERE t.id = #{id}
+        LIMIT 1
+    </select>
+
+    <select id="findByIdForUpdate" resultMap="ticket">
+        SELECT <include refid="ticketColumns"/> <include refid="ticketJoins"/>
+        WHERE t.id = #{id}
+        LIMIT 1
+        FOR UPDATE
+    </select>
+
+    <select id="list" resultMap="ticket">
+        SELECT <include refid="ticketColumns"/> <include refid="ticketJoins"/>
+        <where>
+            1 = 1
+            <include refid="scopeFilter"/>
+            <include refid="queueFilter"/>
+            <if test="q.status != null">AND t.status = #{q.status}</if>
+            <if test="q.keyword != null">
+                AND (t.ticket_no LIKE CONCAT('%', #{q.keyword}, '%')
+                    OR t.title LIKE CONCAT('%', #{q.keyword}, '%'))
+            </if>
+        </where>
+        ORDER BY
+        <choose>
+            <when test="q.sort == 'CREATED_AT'">t.created_at</when>
+            <when test="q.sort == 'SLA_DUE_AT'">t.sla_due_at</when>
+            <when test="q.sort == 'PRIORITY'">FIELD(t.priority, 'URGENT', 'HIGH', 'MEDIUM', 'LOW')</when>
+            <otherwise>t.updated_at</otherwise>
+        </choose>
+        <choose><when test="q.direction == 'ASC'">ASC</when><otherwise>DESC</otherwise></choose>
+        LIMIT #{q.limit} OFFSET #{q.offset}
+    </select>
+
+    <select id="count" resultType="long">
+        SELECT COUNT(*) FROM tickets t
+        <where>
+            1 = 1
+            <include refid="scopeFilter"/>
+            <include refid="queueFilter"/>
+            <if test="q.status != null">AND t.status = #{q.status}</if>
+            <if test="q.keyword != null">
+                AND (t.ticket_no LIKE CONCAT('%', #{q.keyword}, '%')
+                    OR t.title LIKE CONCAT('%', #{q.keyword}, '%'))
+            </if>
+        </where>
+    </select>
+
+    <update id="updateStatus">
+        UPDATE tickets
+        SET status = #{targetStatus},
+            first_response_at = CASE
+                WHEN first_response_at IS NULL AND #{targetStatus} IN ('ASSIGNED', 'IN_PROGRESS')
+                THEN #{occurredAt} ELSE first_response_at END,
+            resolved_at = CASE
+                WHEN #{targetStatus} = 'RESOLVED' THEN #{occurredAt}
+                WHEN #{expectedStatus} = 'RESOLVED' THEN NULL ELSE resolved_at END,
+            closed_at = CASE WHEN #{targetStatus} = 'CLOSED' THEN #{occurredAt} ELSE closed_at END,
+            version = version + 1,
+            updated_at = #{occurredAt}
+        WHERE id = #{id}
+          AND status = #{expectedStatus}
+          AND version = #{expectedVersion}
+    </update>
+
+    <update id="assign">
+        UPDATE tickets
+        SET assignee_id = #{assigneeId},
+            status = CASE WHEN status = 'OPEN' THEN 'ASSIGNED' ELSE status END,
+            first_response_at = COALESCE(first_response_at, #{occurredAt}),
+            version = version + 1,
+            updated_at = #{occurredAt}
+        WHERE id = #{id} AND version = #{expectedVersion}
+          AND status NOT IN ('CLOSED', 'CANCELLED')
+    </update>
+
+    <insert id="insertActivity">
+        INSERT INTO ticket_activities (
+            id, ticket_id, actor_id, activity_type, from_status, to_status, body, created_at
+        ) VALUES (
+            #{activity.id}, #{activity.ticketId}, #{activity.actorId}, #{activity.type},
+            #{activity.fromStatus}, #{activity.toStatus}, #{activity.body}, #{activity.createdAt}
+        )
+    </insert>
+
+    <select id="listActivities" resultMap="activity">
+        SELECT a.id, a.ticket_id, a.actor_id, u.display_name AS actor_name,
+               a.activity_type, a.from_status, a.to_status, a.body, a.created_at
+        FROM ticket_activities a
+        JOIN users u ON u.id = a.actor_id
+        WHERE a.ticket_id = #{ticketId}
+        ORDER BY a.created_at, a.id
+        LIMIT 500
+    </select>
+
+    <select id="dashboardCounts" resultType="com.txnyz.agentops.ticket.application.TicketRepository$DashboardCounts">
+        SELECT
+            COALESCE(SUM(CASE WHEN t.status NOT IN ('RESOLVED', 'CLOSED', 'CANCELLED')
+                THEN 1 ELSE 0 END), 0) AS openTickets,
+            COALESCE(SUM(CASE WHEN t.status NOT IN ('RESOLVED', 'CLOSED', 'CANCELLED')
+                AND t.sla_due_at &lt;= DATE_ADD(#{now}, INTERVAL 60 MINUTE)
+                THEN 1 ELSE 0 END), 0) AS slaAtRiskTickets,
+            COALESCE(SUM(CASE WHEN t.assignee_id IS NULL
+                AND t.status NOT IN ('RESOLVED', 'CLOSED', 'CANCELLED')
+                THEN 1 ELSE 0 END), 0) AS unassignedTickets,
+            COALESCE(SUM(CASE WHEN t.assignee_id = #{userId}
+                AND t.status NOT IN ('RESOLVED', 'CLOSED', 'CANCELLED')
+                THEN 1 ELSE 0 END), 0) AS assignedToMeTickets,
+            COALESCE(SUM(CASE WHEN t.status = 'WAITING_REQUESTER'
+                THEN 1 ELSE 0 END), 0) AS waitingRequesterTickets,
+            COALESCE(SUM(CASE WHEN t.resolved_at &gt;= #{resolvedSince}
+                THEN 1 ELSE 0 END), 0) AS resolvedLast7Days
+        FROM tickets t
+        WHERE 1 = 1
+        <if test="scope.name() == 'OWN'">AND t.requester_id = #{userId}</if>
+        <if test="scope.name() == 'DEPARTMENT'">AND t.requester_department_id = #{departmentId}</if>
+    </select>
+
+    <select id="dailyTrend" resultType="com.txnyz.agentops.ticket.application.TicketRepository$DailyTrend">
+        SELECT DATE_FORMAT(day_value, '%Y-%m-%d') AS date,
+               SUM(created_count) AS created,
+               SUM(resolved_count) AS resolved
+        FROM (
+            SELECT DATE(t.created_at) AS day_value, COUNT(*) AS created_count, 0 AS resolved_count
+            FROM tickets t
+            WHERE t.created_at &gt;= #{from}
+            <if test="scope.name() == 'OWN'">AND t.requester_id = #{userId}</if>
+            <if test="scope.name() == 'DEPARTMENT'">AND t.requester_department_id = #{departmentId}</if>
+            GROUP BY DATE(t.created_at)
+            UNION ALL
+            SELECT DATE(t.resolved_at), 0, COUNT(*)
+            FROM tickets t
+            WHERE t.resolved_at &gt;= #{from}
+            <if test="scope.name() == 'OWN'">AND t.requester_id = #{userId}</if>
+            <if test="scope.name() == 'DEPARTMENT'">AND t.requester_department_id = #{departmentId}</if>
+            GROUP BY DATE(t.resolved_at)
+        ) trend
+        GROUP BY day_value
+        ORDER BY day_value
+    </select>
+</mapper>

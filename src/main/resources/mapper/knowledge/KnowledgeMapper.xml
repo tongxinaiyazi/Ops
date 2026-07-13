@@ -1,0 +1,296 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.txnyz.agentops.knowledge.infrastructure.persistence.KnowledgeMapper">
+    <resultMap id="document" type="com.txnyz.agentops.knowledge.domain.KnowledgeDocument">
+        <constructor>
+            <arg column="id" javaType="java.lang.String"/>
+            <arg column="title" javaType="java.lang.String"/>
+            <arg column="owner_id" javaType="java.lang.String"/>
+            <arg column="owner_name" javaType="java.lang.String"/>
+            <arg column="department_id" javaType="java.lang.String"/>
+            <arg column="visibility" javaType="com.txnyz.agentops.knowledge.domain.DocumentVisibility"/>
+            <arg column="status" javaType="java.lang.String"/>
+            <arg column="active_version_id" javaType="java.lang.String"/>
+            <arg column="active_version" javaType="java.lang.Integer"/>
+            <arg column="indexed_at" javaType="java.time.Instant"/>
+            <arg column="created_at" javaType="java.time.Instant"/>
+            <arg column="updated_at" javaType="java.time.Instant"/>
+            <arg column="version" javaType="_long"/>
+        </constructor>
+    </resultMap>
+
+    <resultMap id="version" type="com.txnyz.agentops.knowledge.application.KnowledgeRepository$DocumentVersion">
+        <constructor>
+            <arg column="id" javaType="java.lang.String"/>
+            <arg column="document_id" javaType="java.lang.String"/>
+            <arg column="version_no" javaType="_int"/>
+            <arg column="original_filename" javaType="java.lang.String"/>
+            <arg column="media_type" javaType="java.lang.String"/>
+            <arg column="content_sha256" javaType="java.lang.String"/>
+            <arg column="content_text" javaType="java.lang.String"/>
+            <arg column="state" javaType="java.lang.String"/>
+            <arg column="created_by" javaType="java.lang.String"/>
+            <arg column="created_at" javaType="java.time.Instant"/>
+        </constructor>
+    </resultMap>
+
+    <resultMap id="chunk" type="com.txnyz.agentops.knowledge.application.KnowledgeRepository$Chunk">
+        <constructor>
+            <arg column="id" javaType="java.lang.String"/>
+            <arg column="document_id" javaType="java.lang.String"/>
+            <arg column="document_version_id" javaType="java.lang.String"/>
+            <arg column="chunk_no" javaType="_int"/>
+            <arg column="content" javaType="java.lang.String"/>
+            <arg column="content_sha256" javaType="java.lang.String"/>
+            <arg column="page_number" javaType="java.lang.Integer"/>
+            <arg column="section_path" javaType="java.lang.String"/>
+            <arg column="token_count" javaType="_int"/>
+            <arg column="vector_state" javaType="java.lang.String"/>
+            <arg column="document_title" javaType="java.lang.String"/>
+            <arg column="version_no" javaType="_int"/>
+            <arg column="visibility" javaType="com.txnyz.agentops.knowledge.domain.DocumentVisibility"/>
+            <arg column="department_id" javaType="java.lang.String"/>
+            <arg column="owner_id" javaType="java.lang.String"/>
+        </constructor>
+    </resultMap>
+
+    <resultMap id="job" type="com.txnyz.agentops.knowledge.application.KnowledgeRepository$IndexJob">
+        <constructor>
+            <arg column="id" javaType="java.lang.String"/>
+            <arg column="document_version_id" javaType="java.lang.String"/>
+            <arg column="state" javaType="java.lang.String"/>
+            <arg column="attempt_count" javaType="_int"/>
+            <arg column="max_attempts" javaType="_int"/>
+            <arg column="lease_owner" javaType="java.lang.String"/>
+            <arg column="lease_expires_at" javaType="java.time.Instant"/>
+        </constructor>
+    </resultMap>
+
+    <sql id="documentColumns">
+        d.id, d.title, d.owner_id, u.display_name AS owner_name, d.department_id,
+        d.visibility, d.status, d.active_version_id, active_version.version_no AS active_version,
+        active_version.published_at AS indexed_at, d.created_at, d.updated_at, d.version
+    </sql>
+
+    <sql id="documentJoins">
+        FROM knowledge_documents d
+        JOIN users u ON u.id = d.owner_id
+        LEFT JOIN knowledge_document_versions active_version ON active_version.id = d.active_version_id
+    </sql>
+
+    <insert id="insertDocument">
+        INSERT INTO knowledge_documents (
+            id, title, owner_id, department_id, visibility, status, active_version_id,
+            version, created_at, updated_at
+        ) VALUES (
+            #{document.id}, #{document.title}, #{document.ownerId}, #{document.departmentId},
+            #{document.visibility}, #{document.status}, NULL, #{document.version},
+            #{document.createdAt}, #{document.updatedAt}
+        )
+    </insert>
+
+    <insert id="insertVersion">
+        INSERT INTO knowledge_document_versions (
+            id, document_id, version_no, original_filename, storage_path, media_type,
+            content_sha256, content_text, state, created_by, created_at
+        ) VALUES (
+            #{version.id}, #{version.documentId}, #{version.versionNo}, #{version.originalFilename},
+            CONCAT('inline://', #{version.id}), #{version.mediaType}, #{version.contentSha256},
+            #{version.contentText}, #{version.state}, #{version.createdBy}, #{version.createdAt}
+        )
+    </insert>
+
+    <select id="findDocument" resultMap="document">
+        SELECT <include refid="documentColumns"/> <include refid="documentJoins"/>
+        WHERE d.id = #{id}
+        LIMIT 1
+    </select>
+
+    <select id="list" resultMap="document">
+        SELECT <include refid="documentColumns"/> <include refid="documentJoins"/>
+        <where>
+            <choose>
+                <when test="q.manageAll">
+                    1 = 1
+                </when>
+                <when test="q.manager">
+                    (d.owner_id = #{q.userId}
+                        OR (d.status = 'PUBLISHED' AND (d.visibility = 'ORGANIZATION'
+                            OR (d.visibility = 'DEPARTMENT' AND d.department_id = #{q.departmentId}))))
+                </when>
+                <otherwise>
+                    d.status = 'PUBLISHED'
+                    AND (d.visibility = 'ORGANIZATION'
+                        OR (d.visibility = 'DEPARTMENT' AND d.department_id = #{q.departmentId})
+                        OR d.owner_id = #{q.userId})
+                </otherwise>
+            </choose>
+            <if test="q.status != null">AND d.status = #{q.status}</if>
+            <if test="q.keyword != null">AND d.title LIKE CONCAT('%', #{q.keyword}, '%')</if>
+        </where>
+        ORDER BY d.updated_at DESC
+        LIMIT #{q.limit} OFFSET #{q.offset}
+    </select>
+
+    <select id="count" resultType="long">
+        SELECT COUNT(*) FROM knowledge_documents d
+        <where>
+            <choose>
+                <when test="q.manageAll">
+                    1 = 1
+                </when>
+                <when test="q.manager">
+                    (d.owner_id = #{q.userId}
+                        OR (d.status = 'PUBLISHED' AND (d.visibility = 'ORGANIZATION'
+                            OR (d.visibility = 'DEPARTMENT' AND d.department_id = #{q.departmentId}))))
+                </when>
+                <otherwise>
+                    d.status = 'PUBLISHED'
+                    AND (d.visibility = 'ORGANIZATION'
+                        OR (d.visibility = 'DEPARTMENT' AND d.department_id = #{q.departmentId})
+                        OR d.owner_id = #{q.userId})
+                </otherwise>
+            </choose>
+            <if test="q.status != null">AND d.status = #{q.status}</if>
+            <if test="q.keyword != null">AND d.title LIKE CONCAT('%', #{q.keyword}, '%')</if>
+        </where>
+    </select>
+
+    <select id="findLatestVersion" resultMap="version">
+        SELECT id, document_id, version_no, original_filename, media_type, content_sha256,
+               content_text, state, created_by, created_at
+        FROM knowledge_document_versions
+        WHERE document_id = #{documentId}
+        ORDER BY version_no DESC
+        LIMIT 1
+    </select>
+
+    <update id="prepareDocument">
+        UPDATE knowledge_documents
+        SET status = 'REVIEW', version = version + 1, updated_at = #{now}
+        WHERE id = #{documentId} AND version = #{expectedVersion}
+          AND status IN ('DRAFT', 'REVIEW')
+    </update>
+
+    <update id="prepareVersion">
+        UPDATE knowledge_document_versions
+        SET state = 'INDEXING', approved_at = UTC_TIMESTAMP(3)
+        WHERE id = #{versionId} AND state IN ('DRAFT', 'APPROVED', 'FAILED')
+    </update>
+
+    <delete id="deleteDraftChunks">
+        DELETE FROM knowledge_chunks
+        WHERE document_version_id = #{versionId} AND vector_state != 'INDEXED'
+    </delete>
+
+    <insert id="insertChunks">
+        INSERT INTO knowledge_chunks (
+            id, document_id, document_version_id, chunk_no, content, content_sha256,
+            page_number, section_path, token_count, vector_state
+        ) VALUES
+        <foreach collection="chunks" item="chunk" separator=",">
+            (#{chunk.id}, #{chunk.documentId}, #{chunk.versionId}, #{chunk.chunkNo},
+             #{chunk.content}, #{chunk.contentSha256}, #{chunk.pageNumber}, #{chunk.sectionPath},
+             #{chunk.tokenCount}, #{chunk.vectorState})
+        </foreach>
+    </insert>
+
+    <insert id="insertIndexJob">
+        INSERT INTO knowledge_index_jobs (
+            id, document_version_id, state, attempt_count, max_attempts, next_attempt_at
+        ) VALUES (
+            #{job.id}, #{job.documentVersionId}, 'PENDING', 0, #{job.maxAttempts}, UTC_TIMESTAMP(3)
+        )
+        ON DUPLICATE KEY UPDATE
+            id = VALUES(id), state = 'PENDING', attempt_count = 0,
+            max_attempts = VALUES(max_attempts), lease_owner = NULL, lease_expires_at = NULL,
+            next_attempt_at = UTC_TIMESTAMP(3), error_code = NULL, error_message = NULL,
+            updated_at = UTC_TIMESTAMP(3)
+    </insert>
+
+    <select id="findClaimableJob" resultMap="job">
+        SELECT id, document_version_id, state, attempt_count, max_attempts, lease_owner, lease_expires_at
+        FROM knowledge_index_jobs
+        WHERE state IN ('PENDING', 'RETRY')
+          AND next_attempt_at &lt;= #{now}
+          AND (lease_expires_at IS NULL OR lease_expires_at &lt; #{now})
+        ORDER BY created_at
+        LIMIT 1
+        FOR UPDATE SKIP LOCKED
+    </select>
+
+    <update id="markJobRunning">
+        UPDATE knowledge_index_jobs
+        SET state = 'RUNNING', attempt_count = attempt_count + 1,
+            lease_owner = #{workerId}, lease_expires_at = #{leaseUntil}, updated_at = UTC_TIMESTAMP(3)
+        WHERE id = #{jobId} AND state IN ('PENDING', 'RETRY')
+    </update>
+
+    <select id="findChunks" resultMap="chunk">
+        SELECT c.id, c.document_id, c.document_version_id, c.chunk_no, c.content,
+               c.content_sha256, c.page_number, c.section_path, c.token_count, c.vector_state,
+               d.title AS document_title, v.version_no, d.visibility, d.department_id, d.owner_id
+        FROM knowledge_chunks c
+        JOIN knowledge_documents d ON d.id = c.document_id
+        JOIN knowledge_document_versions v ON v.id = c.document_version_id
+        WHERE c.document_version_id = #{versionId}
+        ORDER BY c.chunk_no
+    </select>
+
+    <update id="markChunksIndexed">
+        UPDATE knowledge_chunks SET vector_state = 'INDEXED'
+        WHERE document_version_id = #{versionId}
+    </update>
+
+    <update id="markJobSucceeded">
+        UPDATE knowledge_index_jobs
+        SET state = 'SUCCEEDED', lease_owner = NULL, lease_expires_at = NULL,
+            error_code = NULL, error_message = NULL, updated_at = UTC_TIMESTAMP(3)
+        WHERE id = #{jobId} AND state = 'RUNNING'
+    </update>
+
+    <update id="publishVersion">
+        UPDATE knowledge_document_versions
+        SET state = 'PUBLISHED', published_at = #{now}
+        WHERE id = #{versionId} AND state = 'INDEXING'
+    </update>
+
+    <update id="publishDocument">
+        UPDATE knowledge_documents d
+        JOIN knowledge_document_versions v ON v.document_id = d.id
+        SET d.active_version_id = v.id, d.status = 'PUBLISHED', d.version = d.version + 1,
+            d.updated_at = #{now}
+        WHERE v.id = #{versionId}
+    </update>
+
+    <update id="failJob">
+        UPDATE knowledge_index_jobs
+        SET state = #{state}, error_code = #{errorCode}, error_message = #{message},
+            next_attempt_at = #{nextAttemptAt}, lease_owner = NULL, lease_expires_at = NULL,
+            updated_at = UTC_TIMESTAMP(3)
+        WHERE id = #{jobId}
+    </update>
+
+    <update id="failVersion">
+        UPDATE knowledge_document_versions SET state = 'FAILED'
+        WHERE id = #{versionId} AND state = 'INDEXING'
+    </update>
+
+    <select id="findAuthorizedChunks" resultMap="chunk">
+        SELECT c.id, c.document_id, c.document_version_id, c.chunk_no, c.content,
+               c.content_sha256, c.page_number, c.section_path, c.token_count, c.vector_state,
+               d.title AS document_title, v.version_no, d.visibility, d.department_id, d.owner_id
+        FROM knowledge_chunks c
+        JOIN knowledge_documents d ON d.id = c.document_id
+        JOIN knowledge_document_versions v ON v.id = c.document_version_id
+        WHERE c.id IN
+        <foreach collection="chunkIds" item="id" open="(" separator="," close=")">#{id}</foreach>
+          AND c.vector_state = 'INDEXED'
+          AND d.status = 'PUBLISHED'
+          AND d.active_version_id = c.document_version_id
+          AND (#{admin} = TRUE OR d.visibility = 'ORGANIZATION'
+            OR (d.visibility = 'DEPARTMENT' AND d.department_id = #{departmentId})
+            OR d.owner_id = #{userId})
+        LIMIT 100
+    </select>
+</mapper>

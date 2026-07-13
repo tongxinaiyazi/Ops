@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.txnyz.agentops.knowledge.infrastructure.persistence.KnowledgeDashboardMetricsMapper">
+    <select id="countVisiblePublishedDocuments" resultType="long">
+        SELECT COUNT(*)
+        FROM knowledge_documents d
+        WHERE d.status = 'PUBLISHED'
+          AND (#{admin} = TRUE
+            OR d.visibility = 'ORGANIZATION'
+            OR (d.visibility = 'DEPARTMENT' AND d.department_id = #{departmentId})
+            OR d.owner_id = #{userId})
+    </select>
+</mapper>
