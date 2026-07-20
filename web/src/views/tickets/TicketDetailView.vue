@@ -12,7 +12,7 @@ import PageHeader from '@/components/PageHeader.vue'
 import StatusBadge from '@/components/StatusBadge.vue'
 import { useSessionStore } from '@/stores/session'
 import { formatDateTime, priorityLabel } from '@/utils/format'
-import { canCreateTicket, hasPermission } from '@/auth/access-control'
+import { canCreateTicket, canManageTicket } from '@/auth/access-control'
 
 const route = useRoute()
 const router = useRouter()
@@ -28,7 +28,7 @@ const newComment = ref('')
 const actionLoading = ref<'assign' | 'status' | 'comment' | null>(null)
 
 const canManage = computed(
-  () => hasPermission(session.user, 'TICKET_MANAGE'),
+  () => canManageTicket(session.user),
 )
 const canCreate = computed(() => canCreateTicket(session.user))
 

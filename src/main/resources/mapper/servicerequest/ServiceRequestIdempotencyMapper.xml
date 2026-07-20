@@ -1,0 +1,37 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.txnyz.agentops.servicerequest.infrastructure.persistence.ServiceRequestIdempotencyMapper">
+    <resultMap id="record" type="com.txnyz.agentops.servicerequest.application.ServiceRequestIdempotencyRepository$Record">
+        <constructor>
+            <arg column="id" javaType="java.lang.String"/>
+            <arg column="request_hash" javaType="java.lang.String"/>
+            <arg column="state" javaType="java.lang.String"/>
+            <arg column="resource_id" javaType="java.lang.String"/>
+        </constructor>
+    </resultMap>
+
+    <insert id="claim">
+        INSERT IGNORE INTO idempotency_records (
+            id, principal_id, operation, idempotency_key, request_hash, state, expires_at
+        ) VALUES (
+            #{id}, #{principalId}, 'CREATE_SERVICE_REQUEST', #{key},
+            #{requestHash}, 'PROCESSING', #{expiresAt}
+        )
+    </insert>
+
+    <select id="find" resultMap="record">
+        SELECT id, request_hash, state, resource_id
+        FROM idempotency_records
+        WHERE principal_id = #{principalId}
+          AND operation = 'CREATE_SERVICE_REQUEST'
+          AND idempotency_key = #{key}
+        LIMIT 1
+    </select>
+
+    <update id="complete">
+        UPDATE idempotency_records
+        SET state = 'COMPLETED', response_status = 201, resource_id = #{resourceId},
+            completed_at = UTC_TIMESTAMP(3)
+        WHERE id = #{id} AND state = 'PROCESSING'
+    </update>
+</mapper>

@@ -17,6 +17,7 @@ final class TicketAccessPolicy {
 
     void requireRead(CurrentUser user) {
         if (user.hasRole("ADMIN")
+                || user.hasPermission("TICKET_MANAGE_ALL")
                 || user.hasPermission("TICKET_READ_OWN")
                 || user.hasPermission("TICKET_READ_DEPARTMENT")) {
             return;
@@ -29,14 +30,16 @@ final class TicketAccessPolicy {
         if (queue == TicketQueue.ALL || queue == TicketQueue.REQUESTED_BY_ME) {
             return;
         }
-        if (user.hasRole("ADMIN") || user.hasPermission("TICKET_MANAGE")) {
+        if (user.hasRole("ADMIN")
+                || user.hasPermission("TICKET_MANAGE_ALL")
+                || user.hasPermission("TICKET_MANAGE")) {
             return;
         }
         throw ApiException.forbidden("TICKET_QUEUE_FORBIDDEN", "没有权限读取该工单队列");
     }
 
     TicketRepository.TicketScope scope(CurrentUser user) {
-        if (user.hasRole("ADMIN")) {
+        if (user.hasRole("ADMIN") || user.hasPermission("TICKET_MANAGE_ALL")) {
             return TicketRepository.TicketScope.ALL;
         }
         if (user.hasPermission("TICKET_READ_DEPARTMENT")) {
@@ -47,6 +50,7 @@ final class TicketAccessPolicy {
 
     void requireVisible(CurrentUser user, Ticket ticket) {
         if (user.hasRole("ADMIN")
+                || user.hasPermission("TICKET_MANAGE_ALL")
                 || ticket.isRequester(user.id())
                 || (user.hasPermission("TICKET_READ_DEPARTMENT")
                         && ticket.belongsToDepartment(user.departmentId()))) {
@@ -57,6 +61,7 @@ final class TicketAccessPolicy {
 
     void requireManage(CurrentUser user, Ticket ticket) {
         if (user.hasRole("ADMIN")
+                || user.hasPermission("TICKET_MANAGE_ALL")
                 || (user.hasPermission("TICKET_MANAGE")
                         && ticket.belongsToDepartment(user.departmentId()))) {
             return;

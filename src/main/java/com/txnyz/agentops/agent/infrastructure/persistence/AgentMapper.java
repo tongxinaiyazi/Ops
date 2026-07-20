@@ -23,6 +23,13 @@ interface AgentMapper {
     List<AgentRepository.Message> listMessages(
             @Param("conversationId") String conversationId, @Param("limit") int limit);
 
+    List<AgentRepository.Message> listMessagePage(
+            @Param("conversationId") String conversationId,
+            @Param("offset") int offset,
+            @Param("limit") int limit);
+
+    long countMessages(@Param("conversationId") String conversationId);
+
     int insertRun(@Param("run") AgentRepository.AgentRun run);
 
     AgentRepository.AgentRun findRun(@Param("id") String id);

@@ -75,6 +75,19 @@ class AuditServiceTest {
     }
 
     @Test
+    void leadEngineerTicketAuthorityDoesNotGrantAuditRead() {
+        when(currentUserProvider.requireCurrentUser()).thenReturn(user(
+                Set.of("LEAD_ENGINEER"), Set.of("TICKET_MANAGE", "TICKET_MANAGE_ALL")));
+        AuditService service = service();
+
+        assertThatThrownBy(() -> service.list(0, 20, null, null, null))
+                .isInstanceOfSatisfying(ApiException.class, exception -> {
+                    assertThat(exception.status().value()).isEqualTo(403);
+                    assertThat(exception.code()).isEqualTo("AUDIT_READ_FORBIDDEN");
+                });
+    }
+
+    @Test
     void restrictsNonAdminAuditorToOwnDepartment() {
         CurrentUser auditor = user(Set.of("AUDITOR"), Set.of("AUDIT_READ"));
         when(currentUserProvider.requireCurrentUser()).thenReturn(auditor);

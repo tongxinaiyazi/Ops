@@ -114,11 +114,11 @@ docs/             # 架构、ADR、API、评测与演示文档
 
 ## 5. 开发与验证命令
 
-所有命令从仓库根目录执行。`JAVA_HOME` 必须指向 JDK 21；下面是当前开发机的
-PowerShell 示例，其他机器必须替换为本机实际路径：
+所有命令从仓库根目录执行。`JAVA_HOME` 必须指向 JDK 21；下面使用通用占位符，
+执行前必须替换为本机实际路径：
 
 ```powershell
-$env:JAVA_HOME = 'D:\SOFTWARE\JDK21'
+$env:JAVA_HOME = '<JDK21_HOME>'
 $env:Path = "$env:JAVA_HOME\bin;$env:Path"
 ```
 

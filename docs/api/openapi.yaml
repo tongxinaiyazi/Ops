@@ -12,6 +12,8 @@ tags:
   - name: Auth
   - name: Users
   - name: Tickets
+  - name: Service Catalog
+  - name: Service Requests
   - name: Knowledge
   - name: RAG
   - name: Agent
@@ -77,7 +79,7 @@ paths:
       summary: 可指派的活动工程师目录
       responses:
         '200':
-          description: 管理员为全局范围，工程师为部门范围，最多 100 条
+          description: 管理员及具备 TICKET_MANAGE_ALL 的首席服务台工程师为全组织范围，普通工程师为本部门范围，最多 100 条
           content:
             application/json:
               schema:
@@ -88,7 +90,7 @@ paths:
     get:
       tags: [Users]
       summary: 分页查询权限范围内的用户目录
-      description: 仅 ADMIN 角色或具备 SYSTEM_ADMIN 权限的主体可查询；工程师和普通员工无权枚举用户。
+      description: 仅 ADMIN 角色或具备 SYSTEM_ADMIN 权限的主体可查询；首席服务台工程师、普通工程师和员工无权枚举用户。
       parameters:
         - {$ref: '#/components/parameters/Page'}
         - {$ref: '#/components/parameters/Size'}
@@ -118,6 +120,173 @@ paths:
           content:
             application/json:
               schema: {$ref: '#/components/schemas/Dashboard'}
+  /api/v1/service-catalog/items:
+    get:
+      tags: [Service Catalog]
+      summary: 查询启用的企业服务目录项
+      description: 返回最多 100 条有界参考数据；当前内建目录覆盖软件许可、系统访问权限、办公设备和入职准备。
+      responses:
+        '200':
+          description: 按目录排序返回的启用项
+          content:
+            application/json:
+              schema:
+                type: array
+                maxItems: 100
+                items: {$ref: '#/components/schemas/ServiceCatalogItem'}
+        '403': {$ref: '#/components/responses/Problem'}
+  /api/v1/service-requests:
+    post:
+      tags: [Service Requests]
+      summary: 幂等提交服务申请
+      description: 需要审批的目录项进入 PENDING_APPROVAL；无需审批的入职准备直接进入 APPROVED 履约队列。
+      parameters:
+        - {$ref: '#/components/parameters/IdempotencyKey'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/CreateServiceRequestRequest'}
+      responses:
+        '201':
+          description: 服务申请已提交
+          headers:
+            Location:
+              schema: {type: string}
+              description: 新服务申请的版本化资源地址
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ServiceRequestDetail'}
+        '400': {$ref: '#/components/responses/Problem'}
+        '403': {$ref: '#/components/responses/Problem'}
+        '409': {$ref: '#/components/responses/Problem'}
+    get:
+      tags: [Service Requests]
+      summary: 分页查询权限范围内的服务申请
+      description: MY 只返回本人申请；APPROVAL 返回审批人本部门待审范围；FULFILLMENT 返回工程师部门范围，具备 SERVICE_REQUEST_FULFILL_ALL 时为全组织范围。
+      parameters:
+        - {$ref: '#/components/parameters/Page'}
+        - {$ref: '#/components/parameters/Size'}
+        - name: queue
+          in: query
+          schema: {type: string, enum: [MY, APPROVAL, FULFILLMENT], default: MY}
+        - name: status
+          in: query
+          schema: {$ref: '#/components/schemas/ServiceRequestStatus'}
+        - name: keyword
+          in: query
+          schema: {type: string, maxLength: 100}
+      responses:
+        '200':
+          description: 对象级授权裁剪后的分页结果
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ServiceRequestPage'}
+        '400': {$ref: '#/components/responses/Problem'}
+        '403': {$ref: '#/components/responses/Problem'}
+  /api/v1/service-requests/{id}:
+    get:
+      tags: [Service Requests]
+      summary: 查询服务申请详情与活动时间线
+      parameters:
+        - {$ref: '#/components/parameters/ResourceId'}
+      responses:
+        '200':
+          description: 当前主体可见的服务申请
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ServiceRequestDetail'}
+        '404': {$ref: '#/components/responses/Problem'}
+  /api/v1/service-requests/{id}/approval:
+    post:
+      tags: [Service Requests]
+      summary: 审批或驳回本部门服务申请
+      description: 申请人不能自审；REJECT 必须填写 comment。状态迁移和 version 均在服务端重新校验。
+      parameters:
+        - {$ref: '#/components/parameters/ResourceId'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/ServiceRequestApprovalRequest'}
+      responses:
+        '200':
+          description: 审批决定已记录
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ServiceRequestDetail'}
+        '400': {$ref: '#/components/responses/Problem'}
+        '403': {$ref: '#/components/responses/Problem'}
+        '404': {$ref: '#/components/responses/Problem'}
+        '409': {$ref: '#/components/responses/Problem'}
+        '422': {$ref: '#/components/responses/Problem'}
+  /api/v1/service-requests/{id}/fulfillment/start:
+    post:
+      tags: [Service Requests]
+      summary: 领取服务申请并创建关联履约工单
+      description: 仅 APPROVED 可开始履约；服务端复用工单应用服务，创建 source=SERVICE_REQUEST 的关联工单并指派当前工程师。
+      parameters:
+        - {$ref: '#/components/parameters/ResourceId'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/ServiceRequestVersionRequest'}
+      responses:
+        '200':
+          description: 已进入履约阶段并返回关联工单标识
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ServiceRequestDetail'}
+        '403': {$ref: '#/components/responses/Problem'}
+        '404': {$ref: '#/components/responses/Problem'}
+        '409': {$ref: '#/components/responses/Problem'}
+        '422': {$ref: '#/components/responses/Problem'}
+  /api/v1/service-requests/{id}/fulfillment/complete:
+    post:
+      tags: [Service Requests]
+      summary: 完成服务申请履约
+      description: 当前履约工程师或具备全组织履约权限的主体必须填写履约说明。
+      parameters:
+        - {$ref: '#/components/parameters/ResourceId'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/ServiceRequestCommentedVersionRequest'}
+      responses:
+        '200':
+          description: 服务申请已完成
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ServiceRequestDetail'}
+        '400': {$ref: '#/components/responses/Problem'}
+        '403': {$ref: '#/components/responses/Problem'}
+        '404': {$ref: '#/components/responses/Problem'}
+        '409': {$ref: '#/components/responses/Problem'}
+        '422': {$ref: '#/components/responses/Problem'}
+  /api/v1/service-requests/{id}/cancel:
+    post:
+      tags: [Service Requests]
+      summary: 申请人取消尚未履约的服务申请
+      description: 仅申请人可以取消 PENDING_APPROVAL 或 APPROVED 状态，并必须填写原因。
+      parameters:
+        - {$ref: '#/components/parameters/ResourceId'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/ServiceRequestCommentedVersionRequest'}
+      responses:
+        '200':
+          description: 服务申请已取消
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ServiceRequestDetail'}
+        '400': {$ref: '#/components/responses/Problem'}
+        '404': {$ref: '#/components/responses/Problem'}
+        '409': {$ref: '#/components/responses/Problem'}
+        '422': {$ref: '#/components/responses/Problem'}
   /api/v1/tickets:
     post:
       tags: [Tickets]
@@ -210,7 +379,8 @@ paths:
   /api/v1/tickets/{id}/assignee:
     patch:
       tags: [Tickets]
-      summary: 指派同部门活动工程师
+      summary: 指派活动服务台工程师
+      description: 普通工程师只能处理本部门工单并指派到工单所属部门；管理员及具备 TICKET_MANAGE_ALL 的首席服务台工程师可跨部门处理和指派。
       parameters:
         - {$ref: '#/components/parameters/ResourceId'}
       requestBody:
@@ -330,6 +500,32 @@ paths:
           content:
             application/json:
               schema: {$ref: '#/components/schemas/ConversationPage'}
+  /api/v1/agent/conversations/{conversationId}/messages:
+    get:
+      tags: [Agent]
+      summary: 当前用户指定 Agent 会话的历史消息
+      description: >-
+        服务端先校验 AGENT_USE 权限与会话所有权；无权访问时统一按会话不存在处理。
+        返回分页消息及可定位引用，items 按 createdAt、id 倒序排列，不包含模型隐藏思维链。
+      parameters:
+        - name: conversationId
+          in: path
+          required: true
+          schema: {type: string}
+        - {$ref: '#/components/parameters/Page'}
+        - name: size
+          in: query
+          description: 每页消息数；页面默认读取最近 100 条
+          schema: {type: integer, minimum: 1, maximum: 100, default: 100}
+      responses:
+        '200':
+          description: 所有者范围内的会话消息分页结果
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ConversationMessagePage'}
+        '400': {$ref: '#/components/responses/Problem'}
+        '403': {$ref: '#/components/responses/Problem'}
+        '404': {$ref: '#/components/responses/Problem'}
   /api/v1/agent/runs:
     post:
       tags: [Agent]
@@ -450,6 +646,10 @@ components:
         application/problem+json:
           schema: {$ref: '#/components/schemas/Problem'}
   schemas:
+    WorkspaceMode:
+      type: string
+      description: 前端工作区模式；LEAD_ENGINEER 对应 scopeLabel“全组织工单”。
+      enum: [EMPLOYEE, ENGINEER, LEAD_ENGINEER, ADMIN]
     Problem:
       type: object
       required: [type, title, status, detail, code]
@@ -485,8 +685,16 @@ components:
         displayName: {type: string}
         departmentId: {type: string}
         departmentName: {type: string}
-        roles: {type: array, items: {type: string}, uniqueItems: true}
-        permissions: {type: array, items: {type: string}, uniqueItems: true}
+        roles:
+          type: array
+          description: 角色代码集合；内建值包括 EMPLOYEE、ENGINEER、LEAD_ENGINEER 与 ADMIN，也可返回扩展角色代码。
+          items: {type: string}
+          uniqueItems: true
+        permissions:
+          type: array
+          description: 权限代码集合；首席服务台工程师的全组织工单权限为 TICKET_MANAGE_ALL，也可返回扩展权限代码。
+          items: {type: string}
+          uniqueItems: true
     AssignableUser:
       type: object
       required: [id, displayName, departmentId, departmentName]
@@ -517,8 +725,16 @@ components:
         departmentId: {type: string}
         departmentName: {type: string}
         status: {type: string, enum: [ACTIVE, LOCKED, DISABLED]}
-        roles: {type: array, items: {type: string}, uniqueItems: true}
-        permissions: {type: array, items: {type: string}, uniqueItems: true}
+        roles:
+          type: array
+          description: 角色代码集合；内建值包括 EMPLOYEE、ENGINEER、LEAD_ENGINEER 与 ADMIN，也可返回扩展角色代码。
+          items: {type: string}
+          uniqueItems: true
+        permissions:
+          type: array
+          description: 权限代码集合；可包含 TICKET_MANAGE_ALL 等内建值，也可返回扩展权限代码。
+          items: {type: string}
+          uniqueItems: true
         lastLoginAt: {type: [string, 'null'], format: date-time}
         createdAt: {type: string, format: date-time}
     UserDirectoryPage:
@@ -530,6 +746,161 @@ components:
         size: {type: integer}
         total: {type: integer, format: int64}
         totalPages: {type: integer}
+    ServiceCatalogItem:
+      type: object
+      required: [id, code, name, description, category, approvalRequired, ticketCategoryId, targetHours, enabled]
+      properties:
+        id: {type: string}
+        code: {type: string}
+        name: {type: string}
+        description: {type: string}
+        category: {type: string}
+        approvalRequired: {type: boolean}
+        ticketCategoryId: {type: string}
+        targetHours: {type: integer, minimum: 1, maximum: 8760}
+        enabled: {type: boolean}
+    ServiceRequestStatus:
+      type: string
+      enum: [PENDING_APPROVAL, APPROVED, REJECTED, FULFILLING, COMPLETED, CANCELLED]
+    ServiceRequestSource:
+      type: string
+      enum: [MANUAL, AGENT_PROPOSAL]
+    CreateServiceRequestRequest:
+      type: object
+      required: [catalogItemId, subject, justification]
+      properties:
+        catalogItemId: {type: string, minLength: 1, maxLength: 36}
+        subject: {type: string, minLength: 1, maxLength: 200}
+        justification: {type: string, minLength: 1, maxLength: 5000}
+        neededBy:
+          type: [string, 'null']
+          format: date
+          description: 如提供，必须晚于服务端当前日期
+    ServiceRequestApprovalRequest:
+      type: object
+      required: [decision, version]
+      properties:
+        decision: {type: string, enum: [APPROVE, REJECT]}
+        version: {type: integer, format: int64, minimum: 0}
+        comment:
+          type: [string, 'null']
+          maxLength: 2000
+          description: 驳回时必填；批准时可选
+    ServiceRequestVersionRequest:
+      type: object
+      required: [version]
+      properties:
+        version: {type: integer, format: int64, minimum: 0}
+    ServiceRequestCommentedVersionRequest:
+      type: object
+      required: [version, comment]
+      properties:
+        version: {type: integer, format: int64, minimum: 0}
+        comment: {type: string, minLength: 1, maxLength: 2000}
+    ServiceRequestSummary:
+      type: object
+      required:
+        - id
+        - requestNo
+        - catalogItemCode
+        - catalogItemName
+        - catalogCategory
+        - subject
+        - status
+        - source
+        - requesterName
+        - requesterDepartmentName
+        - approverName
+        - fulfillmentAssigneeName
+        - linkedTicketId
+        - linkedTicketNo
+        - neededBy
+        - targetDueAt
+        - updatedAt
+        - version
+      properties:
+        id: {type: string}
+        requestNo: {type: string}
+        catalogItemCode: {type: string}
+        catalogItemName: {type: string}
+        catalogCategory: {type: string}
+        subject: {type: string}
+        status: {$ref: '#/components/schemas/ServiceRequestStatus'}
+        source: {$ref: '#/components/schemas/ServiceRequestSource'}
+        requesterName: {type: string}
+        requesterDepartmentName: {type: string}
+        approverName: {type: [string, 'null']}
+        fulfillmentAssigneeName: {type: [string, 'null']}
+        linkedTicketId: {type: [string, 'null']}
+        linkedTicketNo: {type: [string, 'null']}
+        neededBy: {type: [string, 'null'], format: date}
+        targetDueAt: {type: string, format: date-time}
+        updatedAt: {type: string, format: date-time}
+        version: {type: integer, format: int64}
+    ServiceRequestActivity:
+      type: object
+      required: [id, type, actorName, fromStatus, toStatus, summary, occurredAt]
+      properties:
+        id: {type: string}
+        type:
+          type: string
+          enum: [CREATED, APPROVED, REJECTED, FULFILLMENT_STARTED, COMPLETED, CANCELLED]
+        actorName: {type: string}
+        fromStatus:
+          oneOf:
+            - {$ref: '#/components/schemas/ServiceRequestStatus'}
+            - {type: 'null'}
+        toStatus:
+          oneOf:
+            - {$ref: '#/components/schemas/ServiceRequestStatus'}
+            - {type: 'null'}
+        summary: {type: [string, 'null']}
+        occurredAt: {type: string, format: date-time}
+    ServiceRequestDetail:
+      allOf:
+        - {$ref: '#/components/schemas/ServiceRequestSummary'}
+        - type: object
+          required:
+            - catalogItemId
+            - approvalRequired
+            - justification
+            - requesterId
+            - requesterDepartmentId
+            - approverId
+            - decisionComment
+            - decidedAt
+            - fulfillmentAssigneeId
+            - fulfillmentComment
+            - completedAt
+            - cancelledAt
+            - createdAt
+            - activities
+          properties:
+            catalogItemId: {type: string}
+            approvalRequired: {type: boolean}
+            justification: {type: string}
+            requesterId: {type: string}
+            requesterDepartmentId: {type: string}
+            approverId: {type: [string, 'null']}
+            decisionComment: {type: [string, 'null']}
+            decidedAt: {type: [string, 'null'], format: date-time}
+            fulfillmentAssigneeId: {type: [string, 'null']}
+            fulfillmentComment: {type: [string, 'null']}
+            completedAt: {type: [string, 'null'], format: date-time}
+            cancelledAt: {type: [string, 'null'], format: date-time}
+            createdAt: {type: string, format: date-time}
+            activities:
+              type: array
+              items: {$ref: '#/components/schemas/ServiceRequestActivity'}
+    ServiceRequestPage:
+      type: object
+      required: [items, page, size, total, totalPages]
+      properties:
+        items: {type: array, items: {$ref: '#/components/schemas/ServiceRequestSummary'}}
+        page: {type: integer, minimum: 0}
+        size: {type: integer, minimum: 1, maximum: 100}
+        total: {type: integer, format: int64, minimum: 0}
+        totalPages: {type: integer, minimum: 0}
     TicketStatus:
       type: string
       enum: [OPEN, ASSIGNED, IN_PROGRESS, WAITING_REQUESTER, RESOLVED, CLOSED, CANCELLED]
@@ -612,7 +983,7 @@ components:
     Dashboard:
       type: object
       properties:
-        workspaceMode: {type: string, enum: [EMPLOYEE, ENGINEER, ADMIN]}
+        workspaceMode: {$ref: '#/components/schemas/WorkspaceMode'}
         scopeLabel: {type: string}
         openTickets: {type: integer, format: int64}
         slaAtRiskTickets: {type: integer, format: int64}
@@ -702,13 +1073,48 @@ components:
         size: {type: integer}
         total: {type: integer, format: int64}
         totalPages: {type: integer}
+    AgentCitation:
+      type: object
+      required: [documentId, documentTitle, version, location, excerpt]
+      properties:
+        documentId: {type: string}
+        documentTitle: {type: string}
+        version: {type: integer}
+        location: {type: string}
+        excerpt: {type: string}
+    ConversationMessage:
+      type: object
+      required: [id, runId, role, content, citations, createdAt]
+      properties:
+        id: {type: string}
+        runId: {type: [string, 'null']}
+        role: {type: string, enum: [USER, ASSISTANT, TOOL]}
+        content: {type: string}
+        citations:
+          type: array
+          items: {$ref: '#/components/schemas/AgentCitation'}
+        createdAt: {type: string, format: date-time}
+    ConversationMessagePage:
+      type: object
+      required: [items, page, size, total, totalPages]
+      properties:
+        items:
+          type: array
+          items: {$ref: '#/components/schemas/ConversationMessage'}
+        page: {type: integer}
+        size: {type: integer}
+        total: {type: integer, format: int64}
+        totalPages: {type: integer}
     Proposal:
       type: object
       required: [id, runId, actionType, payload, payloadHash, expiresAt, status]
       properties:
         id: {type: string}
         runId: {type: string}
-        actionType: {type: string, const: CREATE_TICKET}
+        actionType:
+          type: string
+          description: 工单与服务申请都只能先生成不可变提案，再由所有者人工确认。
+          enum: [CREATE_TICKET, SUBMIT_SERVICE_REQUEST]
         payload: {type: object, additionalProperties: true}
         payloadHash: {type: string, pattern: '^[0-9a-f]{64}$'}
         expiresAt: {type: string, format: date-time}

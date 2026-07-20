@@ -25,11 +25,14 @@ const pageSize = ref(10)
 const total = ref(0)
 const workspaceMode = computed(() => workspaceModeFor(session.user))
 const canCreate = computed(() => canCreateTicket(session.user))
-const queue = ref<TicketQueue>(workspaceMode.value === 'EMPLOYEE' ? 'REQUESTED_BY_ME' : 'ALL')
+const queue = ref<TicketQueue>(workspaceMode.value === 'EMPLOYEE' || workspaceMode.value === 'APPROVER' ? 'REQUESTED_BY_ME' : 'ALL')
 
 const presentation = computed(() => {
   if (workspaceMode.value === 'ADMIN') {
     return { title: '全局工单', description: '查看全组织服务请求，识别跨部门积压与 SLA 风险。' }
+  }
+  if (workspaceMode.value === 'LEAD_ENGINEER') {
+    return { title: '全组织工单队列', description: '领取、指派并推进任意部门的服务请求，统筹跨部门积压与 SLA 风险。' }
   }
   if (workspaceMode.value === 'ENGINEER') {
     return { title: '部门工单队列', description: '领取、指派并推进当前部门可见的服务请求。' }
@@ -38,9 +41,14 @@ const presentation = computed(() => {
 })
 
 const queueOptions = computed<{ label: string; value: TicketQueue }[]>(() => {
-  if (workspaceMode.value === 'EMPLOYEE') return []
+  if (workspaceMode.value === 'EMPLOYEE' || workspaceMode.value === 'APPROVER') return []
   return [
-    { label: workspaceMode.value === 'ADMIN' ? '全部组织工单' : '全部部门工单', value: 'ALL' },
+    {
+      label: workspaceMode.value === 'ADMIN' || workspaceMode.value === 'LEAD_ENGINEER'
+        ? '全部组织工单'
+        : '全部部门工单',
+      value: 'ALL',
+    },
     { label: '指派给我', value: 'ASSIGNED_TO_ME' },
     { label: '等待分配', value: 'UNASSIGNED' },
     { label: 'SLA 风险', value: 'SLA_RISK' },

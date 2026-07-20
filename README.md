@@ -7,9 +7,12 @@
 ```text
 员工提问 -> 权限感知 RAG -> Agent 调用只读工具 -> 生成工单提案
          -> 用户确认 -> 幂等创建工单 -> 工程师处理 -> 全程审计与监控
+
+员工选择服务目录或向 Agent 描述需求 -> 生成服务申请提案 -> 用户确认提交
+         -> 部门审批 -> 工程师领取履约 -> 创建关联工单 -> 完成并审计
 ```
 
-模型不能直接写业务表。写操作只能冻结为 15 分钟有效的 `ActionProposal`，由用户查看准确变更预览并确认后，才复用普通工单应用服务执行。
+模型不能直接写业务表。工单和服务申请写操作都只能冻结为 15 分钟有效的 `ActionProposal`，由用户查看准确变更预览并确认后，才复用对应的普通应用服务执行。审批、驳回、领取和完成履约始终由具备服务端权限的人工角色操作，Agent 不具备这些权限。
 
 ## 技术栈
 
@@ -24,11 +27,11 @@
 | 可观测性 | Actuator、Micrometer、Prometheus、Grafana |
 | 工程化 | Maven Wrapper、npm lockfile、Docker Compose、Nginx、GitHub Actions |
 
-后端按 `identity`、`ticket`、`knowledge`、`rag`、`agent`、`audit` 六个业务能力拆分，每个模块内部遵守 `api -> application -> domain`，基础设施实现应用层端口。MySQL 是权限、工单、提案、幂等、索引任务和审计的唯一事实源；Redis 与 Milvus 都是可重建的加速层。
+后端按 `identity`、`ticket`、`servicerequest`、`knowledge`、`rag`、`agent`、`audit` 七个业务能力拆分，每个模块内部遵守 `api -> application -> domain`，基础设施实现应用层端口。MySQL 是权限、工单、服务申请、提案、幂等、索引任务和审计的唯一事实源；Redis 与 Milvus 都是可重建的加速层。
 
 ## 本地环境
 
-- JDK 21；当前开发机示例路径为 `D:\SOFTWARE\JDK21`。
+- JDK 21；使用 `<JDK21_HOME>` 表示本机 JDK 21 安装目录。
 - Node.js 20.19+，推荐 Node 24；前端只使用 npm。
 - 已存在的 MySQL 8 数据库 `Ops`。
 - Redis 8 监听 `localhost:6379`。
@@ -117,12 +120,12 @@ docker compose -f deploy/compose.yml --profile bundled-redis up -d redis
 然后在第一个 PowerShell 启动后端：
 
 ```powershell
-$env:JAVA_HOME = 'D:\SOFTWARE\JDK21'
+$env:JAVA_HOME = '<JDK21_HOME>'
 $env:Path = "$env:JAVA_HOME\bin;$env:Path"
 .\mvnw.cmd spring-boot:run
 ```
 
-首次启动会由 Flyway 在 `Ops` 中创建 Schema、RBAC、四个演示部门、12 个服务分类与跨部门工单。数据迁移还会创建 VPN、账号锁定、钓鱼邮件和入职清单等待索引知识；索引 Worker 会将已批准版本写入 Milvus，全部成功后再切换为活动版本。
+首次启动会由 Flyway 在 `Ops` 中创建 Schema、RBAC、四个演示部门、12 个工单分类、四个服务目录项、服务申请样例与跨部门工单。数据迁移还会创建 VPN、账号锁定、钓鱼邮件和入职清单等待索引知识；索引 Worker 会将已批准版本写入 Milvus，全部成功后再切换为活动版本。
 
 在第二个 PowerShell 启动前端：
 
@@ -139,13 +142,17 @@ npm --prefix web run dev
 
 权限差异由服务端强制执行，不依赖前端菜单隐藏。同一个工单查询会根据登录身份自动使用不同数据范围：
 
-| 身份 | 工单范围 | 主要能力 | 明确不可见/不可做 |
+| 身份 | 工单/服务申请范围 | 主要能力 | 明确不可见/不可做 |
 | --- | --- | --- | --- |
-| 企业员工 | 仅本人提交 | 授权知识、RAG、Agent 建单提案、跟踪和评论本人工单 | 不能枚举同事工单、指派工程师或查看审计 |
-| 服务台工程师 | 本部门 | 部门队列、本人待办、指派、状态流转、SLA 风险、知识维护与 Agent | 不能跨部门处理工单，默认无全局审计权限 |
-| 平台管理员 | 全局 | 跨部门运营、全局指派、知识治理、用户目录与脱敏审计 | 仍不能让模型越过人工确认直接写业务表 |
+| 企业员工 | 本人工单与本人申请 | 授权知识、RAG、Agent 两类提案、提交/取消服务申请、跟踪本人资源 | 不能枚举同事资源、审批、履约、指派工程师或查看审计 |
+| 部门审批人 | 本部门待审批申请 | 审批或驳回本部门服务申请并查看审批时间线 | 不能审批自己的申请、履约工单、处理普通工单或查看审计 |
+| 服务台工程师 | 本部门 | 部门工单队列、服务申请履约、指派、状态流转、SLA 风险、知识维护与 Agent | 不能跨部门处理工单/申请，不能审批申请，默认无全局审计权限 |
+| 首席服务台工程师 | 全组织工单与履约申请 | 跨部门队列、全局指派、服务申请履约、SLA 风险统筹，以及普通工程师的知识与 Agent 能力 | 不能审批申请、进入用户与权限、系统管理或审计；知识与 RAG 不扩大为全组织范围 |
+| 平台管理员 | 全局 | 跨部门运营、审批与履约、全局指派、知识治理、用户目录与脱敏审计 | 仍不能让模型越过人工确认直接写业务表 |
 
-Dashboard 会返回 `workspaceMode` 与 `scopeLabel`，并分开待分配、分配给我、等待申请人和近 7 天已解决指标。工单列表支持 `ALL`、`REQUESTED_BY_ME`、`ASSIGNED_TO_ME`、`UNASSIGNED` 与 `SLA_RISK` 服务端队列，但队列筛选永远不会扩大当前身份的数据范围。
+Dashboard 会返回 `workspaceMode` 与 `scopeLabel`；四种工单工作区依次为 `EMPLOYEE`、`ENGINEER`、`LEAD_ENGINEER` 与 `ADMIN`。首席服务台工程师的 `scopeLabel` 固定为“全组织工单”，表示 `TICKET_MANAGE_ALL` 只扩大工单读取与处理范围，不授予管理员治理能力。工作台会分开待分配、分配给我、等待申请人和近 7 天已解决指标。工单列表支持 `ALL`、`REQUESTED_BY_ME`、`ASSIGNED_TO_ME`、`UNASSIGNED` 与 `SLA_RISK` 服务端队列，但队列筛选永远不会扩大当前身份的数据范围。
+
+服务申请中心使用独立权限：员工进入 `MY`，审批人进入同部门 `APPROVAL`，工程师进入同部门 `FULFILLMENT`；首席工程师通过 `SERVICE_REQUEST_FULFILL_ALL` 处理全组织履约队列。员工无法自审，工程师开始履约时系统才复用普通工单应用服务创建 `source=SERVICE_REQUEST` 的关联工单，所有状态变更都检查 `version` 乐观锁并写入活动时间线与审计。
 
 ## 演示账号
 
@@ -154,7 +161,9 @@ Dashboard 会返回 `workspaceMode` 与 `scopeLabel`，并分开待分配、分�
 | 部门 | 角色 | 用户名 | 密码 | 用途 |
 | --- | --- | --- | --- | --- |
 | 总部信息技术部 | 管理员 | `admin` | `Admin@12345` | 全局运营与审计 |
+| 总部信息技术部 | 首席服务台工程师 | `lead_engineer` | `Engineer@12345` | 处理全组织工单，不含用户、系统与审计管理 |
 | 总部信息技术部 | 工程师 | `engineer` | `Engineer@12345` | 总部队列与知识维护 |
+| 总部信息技术部 | 部门审批人 | `manager` | `Employee@12345` | 审批总部服务申请，不具备工单处理权限 |
 | 总部信息技术部 | 员工 | `employee` | `Employee@12345` | 本人工单、RAG 与 Agent |
 | 财务部 | 工程师 | `finance_engineer` | `Engineer@12345` | 财务部队列 |
 | 财务部 | 员工 | `finance_employee` | `Employee@12345` | 费控、安全与权限场景 |
@@ -163,17 +172,20 @@ Dashboard 会返回 `workspaceMode` 与 `scopeLabel`，并分开待分配、分�
 | 人力资源部 | 工程师 | `hr_engineer` | `Engineer@12345` | 入离职队列 |
 | 人力资源部 | 员工 | `hr_employee` | `Employee@12345` | 入离职服务场景 |
 
-推荐演示过程见 [docs/demo.md](docs/demo.md)。可先在 `employee`、`engineer` 与 `admin` 之间切换，对比本人、部门与全局数据范围；再使用财务、研发或人力资源账号验证跨部门隔离。
+推荐演示过程见 [docs/demo.md](docs/demo.md)。可先用 `employee` 提交服务申请，切换 `manager` 审批，再由 `engineer` 履约；随后在 `employee`、`lead_engineer` 与 `admin` 之间切换，对比本人、部门、全组织工单与完整治理范围。财务、研发和人力资源账号可继续验证跨部门隔离。
 
 ## 可演示业务场景
 
 - 员工询问 VPN 认证问题，查看可定位引用，再由 Agent 生成待确认工单提案。
+- 员工从四项服务目录提交软件许可、访问权限、设备或入职准备申请，经部门审批、工程师履约后查看关联工单。
+- Agent 通过 `list_my_service_requests` 查询本人进度，或用 `propose_service_request` 生成待人工确认的服务申请提案；Agent 不能审批或履约。
 - 账号锁定时先执行自助安全重置，仍失败时转为高优先级账号工单。
 - 财务员工上报钓鱼邮件，财务 IT 工程师处理紧急安全队列。
 - 财务月末费控系统故障进入 `SLA_RISK` 队列，总部工程师不能越权处理。
 - 研发中心处理 CI 制品权限故障，并在授权申请缺少成本中心时进入“等待申请人”。
 - 人力资源部使用入职清单准备账号和设备，并演示完整离职关闭时间线。
 - 工程师分别查看 `UNASSIGNED`、`ASSIGNED_TO_ME` 和 `SLA_RISK` 队列，展示指派、乐观锁与状态机。
+- 首席服务台工程师处理任意部门工单，同时验证其不能进入用户目录、系统管理和审计日志。
 - 管理员查看全局工单、用户目录和审计轨迹，对比普通角色的对象级授权。
 
 ## 可选监控
@@ -232,10 +244,10 @@ JaCoCo 在 `verify` 阶段要求每个 `domain` 与 `application` 包的行覆�
 ## 安全设计摘要
 
 - Access Token 只保存在前端内存；Refresh Token 使用 `HttpOnly`、`SameSite=Strict` Cookie，服务端只保存 hash，并支持轮换、撤销和重用检测。
-- 所有工单、知识、会话、Run、提案、SSE 和审计查询均执行服务端对象级授权。
-- 创建工单与 Agent Run 使用持久化幂等键；状态修改使用乐观锁。
+- 所有工单、服务申请、知识、会话、Run、提案、SSE 和审计查询均执行服务端对象级授权。
+- 创建工单、提交服务申请与 Agent Run 使用 MySQL 持久化幂等键；状态修改使用乐观锁。
 - Milvus 召回结果必须回查 MySQL 的发布状态、活动版本与当前用户权限。
-- Agent 只有四个固定工具，唯一写工具只能创建提案；模型不能执行 SQL、HTTP、Shell 或文件操作。
+- Agent 使用 `agent-system-v3` 与 `service-desk-tools-v3`，固定开放四个只读/查询工具和两个提案工具；两种写意图都只能创建待确认提案，模型不能审批、履约，也不能执行 SQL、HTTP、Shell 或文件操作。
 - 日志、审计与 SSE 只保存结构化脱敏轨迹，不记录隐藏思维链、API Key、密码或完整 Token。
 
 完整威胁边界见 [docs/security.md](docs/security.md)，架构决策见 [docs/adr](docs/adr)。

@@ -12,7 +12,7 @@ import org.junit.jupiter.api.Test;
 class ArchitectureRulesTest {
 
     private static final String[] BUSINESS_MODULES = {
-        "identity", "ticket", "knowledge", "rag", "agent", "audit"
+        "identity", "ticket", "knowledge", "rag", "agent", "audit", "servicerequest"
     };
 
     private static JavaClasses productionClasses;

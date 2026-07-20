@@ -27,11 +27,15 @@ public class UserDirectoryService {
     @Transactional(readOnly = true)
     public List<IdentityRepository.AssignableUser> assignableUsers() {
         CurrentUser user = currentUserProvider.requireCurrentUser();
-        if (!user.hasRole("ADMIN") && !user.hasPermission("TICKET_MANAGE")) {
+        if (!user.hasRole("ADMIN")
+                && !user.hasPermission("TICKET_MANAGE_ALL")
+                && !user.hasPermission("TICKET_MANAGE")) {
             throw ApiException.forbidden("ASSIGNEE_DIRECTORY_FORBIDDEN", "没有权限读取可指派人员");
         }
         return repository.findAssignableUsers(
-                user.departmentId(), user.hasRole("ADMIN"), ASSIGNEE_LIMIT);
+                user.departmentId(),
+                user.hasRole("ADMIN") || user.hasPermission("TICKET_MANAGE_ALL"),
+                ASSIGNEE_LIMIT);
     }
 
     @Transactional(readOnly = true)

@@ -104,8 +104,8 @@ class AgentServiceTest {
         assertThat(run.ownerId()).isEqualTo(USER.id());
         assertThat(run.state()).isEqualTo(AgentRunState.QUEUED);
         assertThat(run.model()).isEqualTo("step-3.7-flash");
-        assertThat(run.promptVersion()).isEqualTo("agent-system-v2");
-        assertThat(run.toolsetVersion()).isEqualTo("service-desk-tools-v2");
+        assertThat(run.promptVersion()).isEqualTo("agent-system-v3");
+        assertThat(run.toolsetVersion()).isEqualTo("service-desk-tools-v3");
         assertThat(messageCaptor.getValue().content()).isEqualTo(message);
         assertThat(result).isEqualTo(new AgentService.StartResult(
                 run.id(), conversation.id(), AgentRunState.QUEUED));
@@ -221,6 +221,34 @@ class AgentServiceTest {
     }
 
     @Test
+    void messagesAreOwnerScopedAndPaginated() {
+        when(currentUserProvider.requireCurrentUser()).thenReturn(USER);
+        AgentRepository.Conversation conversation = conversation("conversation-1", USER.id());
+        when(repository.findConversation(conversation.id())).thenReturn(Optional.of(conversation));
+        AgentRepository.Message message = new AgentRepository.Message(
+                "message-1", conversation.id(), "run-1", "ASSISTANT", "请重置 VPN 证书",
+                "[]", NOW);
+        when(repository.listMessagePage(conversation.id(), 20, 10)).thenReturn(List.of(message));
+        when(repository.countMessages(conversation.id())).thenReturn(21L);
+
+        PageResponse<AgentRepository.Message> page = service.messages(conversation.id(), 2, 10);
+
+        assertThat(page.items()).containsExactly(message);
+        assertThat(page.total()).isEqualTo(21);
+        assertThat(page.totalPages()).isEqualTo(3);
+
+        AgentRepository.Conversation foreign = conversation("conversation-2", "other-user");
+        when(repository.findConversation(foreign.id())).thenReturn(Optional.of(foreign));
+        assertThatThrownBy(() -> service.messages(foreign.id(), 0, 10))
+                .isInstanceOfSatisfying(ApiException.class, exception -> {
+                    assertThat(exception.status().value()).isEqualTo(404);
+                    assertThat(exception.code()).isEqualTo("CONVERSATION_NOT_FOUND");
+                });
+        verify(repository, never()).listMessagePage(eq(foreign.id()),
+                org.mockito.ArgumentMatchers.anyInt(), org.mockito.ArgumentMatchers.anyInt());
+    }
+
+    @Test
     void conversationAndRunReadsRequireAgentUsePermission() {
         CurrentUser forbidden = new CurrentUser(
                 "user-2", "guest", "访客", "department-1", Set.of(), Set.of(), 0);
@@ -232,8 +260,12 @@ class AgentServiceTest {
         assertThatThrownBy(() -> service.run("run-1"))
                 .isInstanceOfSatisfying(ApiException.class,
                         exception -> assertThat(exception.code()).isEqualTo("AGENT_USE_FORBIDDEN"));
+        assertThatThrownBy(() -> service.messages("conversation-1", 0, 20))
+                .isInstanceOfSatisfying(ApiException.class,
+                        exception -> assertThat(exception.code()).isEqualTo("AGENT_USE_FORBIDDEN"));
         verify(repository, never()).listConversations(anyString(),
                 org.mockito.ArgumentMatchers.anyInt(), org.mockito.ArgumentMatchers.anyInt());
+        verify(repository, never()).findConversation(anyString());
         verify(repository, never()).findRun(anyString());
     }
 

@@ -111,6 +111,56 @@ public class TicketService {
         return tickets.findById(ticket.id()).orElse(ticket);
     }
 
+    /**
+     * Creates the technical fulfilment ticket for an already-authorized service request.
+     * Requester identity and category come from the locked service-request aggregate; the
+     * authenticated service-desk engineer is always the assignee.
+     */
+    @Transactional
+    public Ticket createForServiceRequest(ServiceRequestTicketCommand command) {
+        CurrentUser engineer = currentUserProvider.requireCurrentUser();
+        boolean global = engineer.hasRole("ADMIN") || engineer.hasPermission("TICKET_MANAGE_ALL");
+        if (!global
+                && (!engineer.hasPermission("TICKET_MANAGE")
+                        || !engineer.departmentId().equals(command.requesterDepartmentId()))) {
+            throw ApiException.forbidden(
+                    "SERVICE_REQUEST_TICKET_FORBIDDEN", "没有权限为该服务申请创建履约工单");
+        }
+        TicketRepository.Category category = tickets.findCategory(command.categoryId())
+                .orElseThrow(() -> ApiException.badRequest("CATEGORY_INVALID", "工单分类无效"));
+        Instant now = clock.instant();
+        String ticketId = UUID.randomUUID().toString();
+        Ticket ticket = new Ticket(
+                ticketId,
+                "IT-" + TICKET_DATE.format(now) + '-' + ticketId.substring(0, 8).toUpperCase(Locale.ROOT),
+                command.subject().strip(),
+                ("服务申请 " + command.requestNo() + "\n" + command.justification()).strip(),
+                category.id(),
+                category.name(),
+                category.defaultPriority(),
+                TicketStatus.ASSIGNED,
+                command.requesterId(),
+                command.requesterName(),
+                command.requesterDepartmentId(),
+                "",
+                engineer.id(),
+                engineer.displayName(),
+                command.targetDueAt(),
+                null,
+                now,
+                now,
+                0);
+        tickets.insert(ticket, "SERVICE_REQUEST");
+        tickets.addActivity(new TicketRepository.Activity(
+                UUID.randomUUID().toString(), ticket.id(), engineer.id(), engineer.displayName(),
+                "SERVICE_REQUEST_FULFILLMENT_STARTED", null, TicketStatus.ASSIGNED,
+                "由服务申请 " + command.requestNo() + " 生成并指派", now));
+        auditService.recordSuccess(
+                engineer, "TICKET", "TICKET_CREATED_FROM_SERVICE_REQUEST", "TICKET", ticket.id(),
+                "服务申请履约工单已创建");
+        return tickets.findById(ticket.id()).orElse(ticket);
+    }
+
     @Transactional(readOnly = true)
     public PageResponse<Ticket> list(
             int page,
@@ -206,9 +256,10 @@ public class TicketService {
         accessPolicy.requireManage(user, current);
         UserIdentity assignee = identities.findById(assigneeId)
                 .filter(UserIdentity::isActive)
-                .filter(candidate -> candidate.roles().contains("ENGINEER"))
+                .filter(TicketService::isServiceDeskEngineer)
                 .orElseThrow(() -> ApiException.badRequest("ASSIGNEE_INVALID", "指派对象不是可用的服务台工程师"));
         if (!user.hasRole("ADMIN")
+                && !user.hasPermission("TICKET_MANAGE_ALL")
                 && !current.requesterDepartmentId().equals(assignee.departmentId())) {
             throw ApiException.forbidden("ASSIGNEE_DEPARTMENT_FORBIDDEN", "不能把工单指派到其他部门");
         }
@@ -276,9 +327,10 @@ public class TicketService {
         TicketRepository.TicketQuery recentQuery = new TicketRepository.TicketQuery(
                 scope, user.id(), user.departmentId(), null, null, TicketQueue.ALL,
                 now.plusSeconds(3600), "UPDATED_AT", "DESC", 0, 5);
+        WorkspaceMode mode = workspaceMode(user);
         return new Dashboard(
-                workspaceMode(user),
-                scopeLabel(scope),
+                mode,
+                scopeLabel(scope, mode),
                 counts.openTickets(),
                 counts.slaAtRiskTickets(),
                 counts.unassignedTickets(),
@@ -324,6 +376,18 @@ public class TicketService {
             String title, String description, String categoryId, TicketPriority priority) {
     }
 
+    public record ServiceRequestTicketCommand(
+            String serviceRequestId,
+            String requestNo,
+            String requesterId,
+            String requesterName,
+            String requesterDepartmentId,
+            String subject,
+            String justification,
+            String categoryId,
+            Instant targetDueAt) {
+    }
+
     public record TicketDetail(Ticket ticket, List<TicketRepository.Activity> activities) {
     }
 
@@ -343,6 +407,7 @@ public class TicketService {
     public enum WorkspaceMode {
         EMPLOYEE,
         ENGINEER,
+        LEAD_ENGINEER,
         ADMIN
     }
 
@@ -350,17 +415,26 @@ public class TicketService {
         if (user.hasRole("ADMIN")) {
             return WorkspaceMode.ADMIN;
         }
+        if (user.hasPermission("TICKET_MANAGE_ALL")) {
+            return WorkspaceMode.LEAD_ENGINEER;
+        }
         if (user.hasRole("ENGINEER") || user.hasPermission("TICKET_MANAGE")) {
             return WorkspaceMode.ENGINEER;
         }
         return WorkspaceMode.EMPLOYEE;
     }
 
-    private static String scopeLabel(TicketRepository.TicketScope scope) {
+    private static String scopeLabel(
+            TicketRepository.TicketScope scope, WorkspaceMode workspaceMode) {
         return switch (scope) {
-            case ALL -> "全局工单";
+            case ALL -> workspaceMode == WorkspaceMode.LEAD_ENGINEER ? "全组织工单" : "全局工单";
             case DEPARTMENT -> "本部门工单";
             case OWN -> "我的工单";
         };
+    }
+
+    private static boolean isServiceDeskEngineer(UserIdentity candidate) {
+        return candidate.roles().contains("ENGINEER")
+                || candidate.roles().contains("LEAD_ENGINEER");
     }
 }

@@ -12,6 +12,9 @@ import static org.mockito.Mockito.when;
 
 import com.txnyz.agentops.audit.application.AuditService;
 import com.txnyz.agentops.rag.application.RagService;
+import com.txnyz.agentops.servicerequest.application.ServiceRequestService;
+import com.txnyz.agentops.servicerequest.domain.ServiceRequest;
+import com.txnyz.agentops.servicerequest.domain.ServiceRequestStatus;
 import com.txnyz.agentops.shared.api.ApiException;
 import com.txnyz.agentops.shared.config.AgentOpsProperties;
 import com.txnyz.agentops.shared.security.CurrentUser;
@@ -22,6 +25,7 @@ import com.txnyz.agentops.ticket.domain.TicketStatus;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.LocalDate;
 import java.time.ZoneOffset;
 import java.util.List;
 import java.util.Optional;
@@ -52,6 +56,8 @@ class AgentToolServiceTest {
     @Mock
     private TicketService ticketService;
     @Mock
+    private ServiceRequestService serviceRequestService;
+    @Mock
     private AgentRepository repository;
     @Mock
     private TransactionTemplate transactionTemplate;
@@ -73,6 +79,7 @@ class AgentToolServiceTest {
         service = new AgentToolService(
                 ragService,
                 ticketService,
+                serviceRequestService,
                 repository,
                 properties,
                 objectMapper,
@@ -82,7 +89,7 @@ class AgentToolServiceTest {
     }
 
     @Test
-    void toolsetExposesOnlyTheFourApprovedTools() {
+    void toolsetExposesOnlyTheSixApprovedTools() {
         AgentToolService.ToolSet toolSet = service.createTools(USER, "run-1");
 
         assertThat(toolSet.callbacks())
@@ -91,7 +98,9 @@ class AgentToolServiceTest {
                         "search_knowledge",
                         "list_my_tickets",
                         "get_ticket_detail",
-                        "propose_create_ticket");
+                        "list_my_service_requests",
+                        "propose_create_ticket",
+                        "propose_service_request");
         assertThat(toolSet.context().citations()).isEmpty();
         assertThat(toolSet.context().hasProposal()).isFalse();
     }
@@ -104,6 +113,18 @@ class AgentToolServiceTest {
 
         assertThat(service.ticketCategoryGuidance())
                 .contains("必须使用其中的 id", "id=category-1", "code=NETWORK", "defaultPriority=HIGH");
+    }
+
+    @Test
+    void serviceRequestGuidanceUsesTheAuthorizedServerSideCatalog() {
+        when(serviceRequestService.catalogViewsForAgent(USER)).thenReturn(List.of(
+                new ServiceRequestService.CatalogView(
+                        "catalog-1", "SOFTWARE_LICENSE", "软件许可证申请", "申请标准软件席位",
+                        "软件与账号", true, "category-1", 24, true)));
+
+        assertThat(service.serviceRequestCatalogGuidance(USER))
+                .contains("必须使用其中的 id", "id=catalog-1", "code=SOFTWARE_LICENSE",
+                        "approvalRequired=true");
     }
 
     @Test
@@ -151,6 +172,21 @@ class AgentToolServiceTest {
         verify(auditService).recordAgentSuccess(
                 USER, "AGENT", "AGENT_TOOL_GET_TICKET", "TICKET", ticket.id(),
                 "Agent 已读取授权工单详情");
+    }
+
+    @Test
+    void serviceRequestReadToolUsesTheExplicitAuthenticatedIdentity() {
+        ServiceRequest request = serviceRequest();
+        when(serviceRequestService.listForAgent(USER, 10)).thenReturn(List.of(request));
+        AgentToolService.ToolSet toolSet = service.createTools(USER, "run-1");
+
+        String output = callback(toolSet, "list_my_service_requests").call("{}");
+
+        assertThat(output).contains("SR-20260712-0001", "软件许可证申请", "PENDING_APPROVAL");
+        verify(serviceRequestService).listForAgent(USER, 10);
+        verify(auditService).recordAgentSuccess(
+                USER, "AGENT", "AGENT_TOOL_LIST_SERVICE_REQUESTS", "USER", USER.id(),
+                "Agent 已读取用户本人的服务申请列表");
     }
 
     @Test
@@ -213,6 +249,35 @@ class AgentToolServiceTest {
     }
 
     @Test
+    @SuppressWarnings("unchecked")
+    void serviceRequestWriteToolOnlyPersistsAnImmutableProposal() {
+        doAnswer(invocation -> {
+            Consumer<TransactionStatus> transaction = invocation.getArgument(0);
+            transaction.accept(org.mockito.Mockito.mock(TransactionStatus.class));
+            return null;
+        }).when(transactionTemplate).executeWithoutResult(any(Consumer.class));
+        when(repository.findProposalForRun("run-service-request")).thenReturn(Optional.empty());
+        when(serviceRequestService.catalogViewsForAgent(USER)).thenReturn(List.of(
+                new ServiceRequestService.CatalogView(
+                        "catalog-1", "SOFTWARE_LICENSE", "软件许可证申请", "申请标准软件席位",
+                        "软件与账号", true, "category-1", 24, true)));
+        AgentToolService.ToolSet toolSet = service.createTools(USER, "run-service-request");
+
+        String output = callback(toolSet, "propose_service_request").call(
+                "{\"catalogItemId\":\"catalog-1\",\"subject\":\"IDE 专业版许可证\"," +
+                        "\"justification\":\"项目开发需要\",\"neededBy\":\"2026-07-20\"}");
+
+        assertThat(output).contains("PENDING", "必须由用户确认");
+        ArgumentCaptor<AgentRepository.ActionProposal> captor =
+                ArgumentCaptor.forClass(AgentRepository.ActionProposal.class);
+        verify(repository).insertProposal(captor.capture());
+        assertThat(captor.getValue().toolName()).isEqualTo("propose_service_request");
+        assertThat(captor.getValue().normalizedArguments())
+                .contains("catalog-1", "IDE 专业版许可证", "2026-07-20");
+        verify(serviceRequestService, never()).create(any(), anyString(), anyString());
+    }
+
+    @Test
     void emptyKnowledgeResultExplicitlySignalsInsufficientEvidence() {
         when(ragService.search("未知问题", USER)).thenReturn(List.of());
         AgentToolService.ToolSet toolSet = service.createTools(USER, "run-1");
@@ -237,6 +302,16 @@ class AgentToolServiceTest {
                 "network", "网络与访问", TicketPriority.HIGH, TicketStatus.OPEN,
                 USER.id(), USER.displayName(), USER.departmentId(), "研发部",
                 null, null, NOW.plusSeconds(3600), null, NOW, NOW, 0);
+    }
+
+    private static ServiceRequest serviceRequest() {
+        return new ServiceRequest(
+                "request-1", "SR-20260712-0001", "catalog-1", "SOFTWARE_LICENSE",
+                "软件许可证申请", "软件与账号", true, "category-1", "IDE 专业版许可证",
+                "项目开发需要", LocalDate.parse("2026-07-20"), NOW.plusSeconds(86400),
+                ServiceRequestStatus.PENDING_APPROVAL, "MANUAL", USER.id(), USER.displayName(),
+                USER.departmentId(), "研发部", null, null, null, null, null, null, null, null,
+                null, null, null, NOW, NOW, 0);
     }
 
     private static AgentRepository.ActionProposal existingProposal() {

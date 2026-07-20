@@ -20,6 +20,8 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.time.Instant;
 import java.util.Map;
+import java.util.Set;
+import java.util.stream.Collectors;
 import org.apache.ibatis.builder.xml.XMLMapperBuilder;
 import org.apache.ibatis.io.Resources;
 import org.apache.ibatis.mapping.Environment;
@@ -71,9 +73,47 @@ class MySqlPersistenceIntegrationTest {
             assertThat(tableExists(connection, "knowledge_index_jobs")).isTrue();
             assertThat(tableExists(connection, "agent_runs")).isTrue();
             assertThat(tableExists(connection, "audit_events")).isTrue();
-            assertThat(rowCount(connection, "flyway_schema_history")).isGreaterThanOrEqualTo(2);
+            assertThat(rowCount(connection, "flyway_schema_history")).isGreaterThanOrEqualTo(7);
             assertThat(rowCount(connection, "ticket_categories")).isEqualTo(12);
-            assertThat(rowCount(connection, "users")).isGreaterThanOrEqualTo(3);
+            assertThat(rowCount(connection, "users")).isGreaterThanOrEqualTo(10);
+        }
+    }
+
+    @Test
+    void flywaySeedsLeadEngineerWithGlobalTicketAuthorityButNoAdminAuthority() throws SQLException {
+        try (Connection connection = MYSQL.createConnection("")) {
+            assertThat(singleString(connection, """
+                    SELECT r.code
+                    FROM users u
+                    JOIN user_roles ur ON ur.user_id = u.id
+                    JOIN roles r ON r.id = ur.role_id
+                    WHERE u.username = 'lead_engineer'
+                    """))
+                    .isEqualTo("LEAD_ENGINEER");
+
+            Set<String> permissions = strings(connection, """
+                    SELECT p.code
+                    FROM users u
+                    JOIN user_roles ur ON ur.user_id = u.id
+                    JOIN role_permissions rp ON rp.role_id = ur.role_id
+                    JOIN permissions p ON p.id = rp.permission_id
+                    WHERE u.username = 'lead_engineer'
+                    """);
+            assertThat(permissions)
+                    .contains("TICKET_MANAGE", "TICKET_MANAGE_ALL", "TICKET_READ_DEPARTMENT")
+                    .doesNotContain("AUDIT_READ", "SYSTEM_ADMIN");
+        }
+
+        try (SqlSession session = sqlSessionFactory.openSession()) {
+            String statement = "com.txnyz.agentops.identity.infrastructure.persistence.IdentityMapper"
+                    + ".findAssignableUsers";
+            java.util.List<IdentityRepository.AssignableUser> assignees = session.selectList(
+                    statement,
+                    Map.of("departmentId", DEPARTMENT_ID, "allDepartments", true, "limit", 100));
+
+            assertThat(assignees)
+                    .extracting(IdentityRepository.AssignableUser::id)
+                    .contains("20000000-0000-0000-0000-000000000010");
         }
     }
 
@@ -264,6 +304,25 @@ class MySqlPersistenceIntegrationTest {
                 ResultSet result = statement.executeQuery()) {
             result.next();
             return result.getLong(1);
+        }
+    }
+
+    private static String singleString(Connection connection, String sql) throws SQLException {
+        try (PreparedStatement statement = connection.prepareStatement(sql);
+                ResultSet result = statement.executeQuery()) {
+            assertThat(result.next()).isTrue();
+            return result.getString(1);
+        }
+    }
+
+    private static Set<String> strings(Connection connection, String sql) throws SQLException {
+        try (PreparedStatement statement = connection.prepareStatement(sql);
+                ResultSet result = statement.executeQuery()) {
+            java.util.List<String> values = new java.util.ArrayList<>();
+            while (result.next()) {
+                values.add(result.getString(1));
+            }
+            return values.stream().collect(Collectors.toUnmodifiableSet());
         }
     }
 }

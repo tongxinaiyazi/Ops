@@ -46,7 +46,7 @@ export const router = createRouter({
             title: '工单',
             requiresAuth: true,
             access: {
-              anyPermissions: ['TICKET_READ_OWN', 'TICKET_READ_DEPARTMENT', 'TICKET_MANAGE'],
+              anyPermissions: ['TICKET_READ_OWN', 'TICKET_READ_DEPARTMENT', 'TICKET_MANAGE', 'TICKET_MANAGE_ALL'],
             },
           },
         },
@@ -68,7 +68,7 @@ export const router = createRouter({
             title: '工单详情',
             requiresAuth: true,
             access: {
-              anyPermissions: ['TICKET_READ_OWN', 'TICKET_READ_DEPARTMENT', 'TICKET_MANAGE'],
+              anyPermissions: ['TICKET_READ_OWN', 'TICKET_READ_DEPARTMENT', 'TICKET_MANAGE', 'TICKET_MANAGE_ALL'],
             },
           },
         },
@@ -79,7 +79,60 @@ export const router = createRouter({
           meta: {
             title: '服务目录',
             requiresAuth: true,
-            access: { anyPermissions: ['TICKET_CREATE'] },
+            access: {
+              anyPermissions: [
+                'SERVICE_REQUEST_CREATE',
+                'SERVICE_REQUEST_READ_OWN',
+                'SERVICE_REQUEST_APPROVE',
+                'SERVICE_REQUEST_FULFILL',
+                'SERVICE_REQUEST_FULFILL_ALL',
+              ],
+            },
+          },
+        },
+        {
+          path: 'requests',
+          name: 'service-requests',
+          component: () => import('@/views/service-requests/ServiceRequestListView.vue'),
+          meta: {
+            title: '服务申请中心',
+            requiresAuth: true,
+            access: {
+              anyPermissions: [
+                'SERVICE_REQUEST_CREATE',
+                'SERVICE_REQUEST_READ_OWN',
+                'SERVICE_REQUEST_APPROVE',
+                'SERVICE_REQUEST_FULFILL',
+                'SERVICE_REQUEST_FULFILL_ALL',
+              ],
+            },
+          },
+        },
+        {
+          path: 'requests/new/:catalogItemId',
+          name: 'service-request-create',
+          component: () => import('@/views/service-requests/ServiceRequestCreateView.vue'),
+          meta: {
+            title: '发起服务申请',
+            requiresAuth: true,
+            access: { anyPermissions: ['SERVICE_REQUEST_CREATE'] },
+          },
+        },
+        {
+          path: 'requests/:id',
+          name: 'service-request-detail',
+          component: () => import('@/views/service-requests/ServiceRequestDetailView.vue'),
+          meta: {
+            title: '服务申请详情',
+            requiresAuth: true,
+            access: {
+              anyPermissions: [
+                'SERVICE_REQUEST_READ_OWN',
+                'SERVICE_REQUEST_APPROVE',
+                'SERVICE_REQUEST_FULFILL',
+                'SERVICE_REQUEST_FULFILL_ALL',
+              ],
+            },
           },
         },
         {

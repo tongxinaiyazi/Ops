@@ -45,6 +45,10 @@ class TicketServiceTest {
             "manager-1", "manager", "一线主管", "department-1",
             Set.of("ENGINEER"),
             Set.of("TICKET_CREATE", "TICKET_MANAGE", "TICKET_READ_DEPARTMENT"), 0);
+    private static final CurrentUser LEAD_ENGINEER = new CurrentUser(
+            "lead-1", "lead_engineer", "首席服务台工程师", "department-2",
+            Set.of("LEAD_ENGINEER"),
+            Set.of("TICKET_CREATE", "TICKET_MANAGE", "TICKET_MANAGE_ALL"), 0);
 
     @Mock
     private TicketRepository tickets;
@@ -127,6 +131,37 @@ class TicketServiceTest {
     }
 
     @Test
+    void leadEngineerCanAssignCrossDepartmentTicketToAnyActiveServiceDeskEngineer() {
+        when(currentUserProvider.requireCurrentUser()).thenReturn(LEAD_ENGINEER);
+        when(tickets.findByIdForUpdate("ticket-1")).thenReturn(Optional.of(ticket()));
+        when(identities.findById("engineer-3"))
+                .thenReturn(Optional.of(identity(
+                        "engineer-3", "department-3", UserStatus.ACTIVE, Set.of("ENGINEER"))));
+        when(tickets.assign("ticket-1", "engineer-3", 3, NOW)).thenReturn(true);
+        when(tickets.findById("ticket-1")).thenReturn(Optional.of(ticket()));
+
+        service.assign("ticket-1", "engineer-3", 3);
+
+        verify(tickets).assign("ticket-1", "engineer-3", 3, NOW);
+        verify(auditService).recordSuccess(
+                LEAD_ENGINEER, "TICKET", "TICKET_ASSIGNED", "TICKET", "ticket-1", "工单已指派");
+    }
+
+    @Test
+    void leadEngineerIsAValidAssigneeForDepartmentManagers() {
+        managerWithLockedTicket();
+        when(identities.findById("lead-2"))
+                .thenReturn(Optional.of(identity(
+                        "lead-2", "department-1", UserStatus.ACTIVE, Set.of("LEAD_ENGINEER"))));
+        when(tickets.assign("ticket-1", "lead-2", 3, NOW)).thenReturn(true);
+        when(tickets.findById("ticket-1")).thenReturn(Optional.of(ticket()));
+
+        service.assign("ticket-1", "lead-2", 3);
+
+        verify(tickets).assign("ticket-1", "lead-2", 3, NOW);
+    }
+
+    @Test
     void createPersistsIdempotencyTicketTimelineSlaAndAuditInOneUseCase() {
         when(currentUserProvider.requireCurrentUser()).thenReturn(MANAGER);
         TicketService.CreateCommand command = new TicketService.CreateCommand(
@@ -204,6 +239,21 @@ class TicketServiceTest {
         assertThat(query.direction()).isEqualTo("ASC");
         assertThat(query.offset()).isEqualTo(20);
         assertThat(query.limit()).isEqualTo(20);
+    }
+
+    @Test
+    void leadEngineerListsOperationalQueuesAcrossTheWholeOrganization() {
+        when(currentUserProvider.requireCurrentUser()).thenReturn(LEAD_ENGINEER);
+        when(tickets.list(any())).thenReturn(List.of(ticket()));
+        when(tickets.count(any())).thenReturn(1L);
+
+        service.list(0, 20, null, null, TicketQueue.UNASSIGNED, "updatedAt", "desc");
+
+        ArgumentCaptor<TicketRepository.TicketQuery> queryCaptor =
+                ArgumentCaptor.forClass(TicketRepository.TicketQuery.class);
+        verify(tickets).list(queryCaptor.capture());
+        assertThat(queryCaptor.getValue().scope()).isEqualTo(TicketRepository.TicketScope.ALL);
+        assertThat(queryCaptor.getValue().queue()).isEqualTo(TicketQueue.UNASSIGNED);
     }
 
     @Test
@@ -306,6 +356,31 @@ class TicketServiceTest {
         assertThat(dashboard.waitingRequesterTickets()).isEqualTo(1);
         assertThat(dashboard.resolvedLast7Days()).isEqualTo(3);
         assertThat(dashboard.recentTickets()).containsExactly(ticket());
+    }
+
+    @Test
+    void leadEngineerDashboardUsesDedicatedWorkspaceAndGlobalScope() {
+        when(currentUserProvider.requireCurrentUser()).thenReturn(LEAD_ENGINEER);
+        when(tickets.dashboardCounts(
+                        TicketRepository.TicketScope.ALL,
+                        LEAD_ENGINEER.id(), LEAD_ENGINEER.departmentId(), NOW,
+                        NOW.minusSeconds(7 * 86400L)))
+                .thenReturn(new TicketRepository.DashboardCounts(10, 3, 4, 2, 1, 5));
+        when(tickets.dailyTrend(
+                        TicketRepository.TicketScope.ALL,
+                        LEAD_ENGINEER.id(), LEAD_ENGINEER.departmentId(),
+                        NOW.minusSeconds(6 * 86400L)))
+                .thenReturn(List.of());
+        when(tickets.list(any())).thenReturn(List.of(ticket()));
+
+        TicketService.Dashboard dashboard = service.dashboard();
+
+        assertThat(dashboard.workspaceMode()).isEqualTo(TicketService.WorkspaceMode.LEAD_ENGINEER);
+        assertThat(dashboard.scopeLabel()).isEqualTo("全组织工单");
+        ArgumentCaptor<TicketRepository.TicketQuery> queryCaptor =
+                ArgumentCaptor.forClass(TicketRepository.TicketQuery.class);
+        verify(tickets).list(queryCaptor.capture());
+        assertThat(queryCaptor.getValue().scope()).isEqualTo(TicketRepository.TicketScope.ALL);
     }
 
     @Test

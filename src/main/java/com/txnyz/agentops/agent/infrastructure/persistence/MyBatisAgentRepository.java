@@ -21,6 +21,8 @@ class MyBatisAgentRepository implements AgentRepository {
     @Override public long countConversations(String ownerId) { return mapper.countConversations(ownerId); }
     @Override public void insertMessage(Message message) { mapper.insertMessage(message); }
     @Override public List<Message> listMessages(String conversationId, int limit) { return mapper.listMessages(conversationId, limit); }
+    @Override public List<Message> listMessagePage(String conversationId, int offset, int limit) { return mapper.listMessagePage(conversationId, offset, limit); }
+    @Override public long countMessages(String conversationId) { return mapper.countMessages(conversationId); }
     @Override public void insertRun(AgentRun run) { mapper.insertRun(run); }
     @Override public Optional<AgentRun> findRun(String id) { return Optional.ofNullable(mapper.findRun(id)); }
     @Override public void markRunStarted(String id, Instant startedAt) { mapper.markRunStarted(id, startedAt); }

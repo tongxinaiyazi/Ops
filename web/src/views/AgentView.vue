@@ -1,11 +1,12 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { ChatLineRound, CircleCheck, Connection, Document, Plus, Promotion } from '@element-plus/icons-vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 
 import { agentApi } from '@/api/agent'
 import { getErrorMessage } from '@/api/http'
+import { serviceCatalogApi } from '@/api/service-requests'
 import { ticketApi } from '@/api/tickets'
 import type {
   ActionProposal,
@@ -13,11 +14,18 @@ import type {
   AgentRunStatus,
   AgentStreamEvent,
   AgentToolTrace,
+  ConversationMessage,
   ConversationSummary,
+  ServiceCatalogItem,
   TicketCategory,
 } from '@/api/types'
 import PageHeader from '@/components/PageHeader.vue'
 import StatusBadge from '@/components/StatusBadge.vue'
+import {
+  deduplicateAgentCitations,
+  shouldSendMessageOnKeydown,
+  sortConversationMessagesChronologically,
+} from '@/features/agent/chat-interactions'
 import { formatDateTime } from '@/utils/format'
 import { useSessionStore } from '@/stores/session'
 import { workspaceModeFor } from '@/auth/access-control'
@@ -26,11 +34,18 @@ const router = useRouter()
 const session = useSessionStore()
 const conversations = ref<ConversationSummary[]>([])
 const categories = ref<TicketCategory[]>([])
+const serviceCatalogItems = ref<ServiceCatalogItem[]>([])
 const loadingConversations = ref(true)
 const conversationsError = ref('')
 const currentConversationId = ref<string | null>(null)
+const conversationMessages = ref<ConversationMessage[]>([])
+const loadingMessages = ref(false)
+const messagesError = ref('')
+const messagesTotal = ref(0)
 const currentRunId = ref<string | null>(null)
 const message = ref('')
+const composerComposing = ref(false)
+const assistantContentRef = ref<HTMLElement | null>(null)
 const assistantText = ref('')
 const runStatus = ref<AgentRunStatus | null>(null)
 const runError = ref('')
@@ -40,15 +55,38 @@ const proposal = ref<ActionProposal | null>(null)
 const sending = ref(false)
 const decidingProposal = ref(false)
 let streamAbortController: AbortController | null = null
+let historyLoadSequence = 0
 
-const canSend = computed(() => message.value.trim().length > 0 && !sending.value)
+const composerDisabled = computed(() => sending.value || proposal.value?.status === 'PENDING')
+const canSend = computed(() => message.value.trim().length > 0 && !composerDisabled.value)
 const selectedConversation = computed(() =>
   conversations.value.find((item) => item.id === currentConversationId.value),
 )
+const historyLimited = computed(() => messagesTotal.value > conversationMessages.value.length)
+const hasRunOutput = computed(() =>
+  sending.value ||
+  toolTraces.value.length > 0 ||
+  assistantText.value.length > 0 ||
+  citations.value.length > 0 ||
+  proposal.value !== null ||
+  runError.value.length > 0,
+)
+const showWelcome = computed(() => currentConversationId.value === null && !hasRunOutput.value)
+const ticketProposal = computed(() =>
+  proposal.value?.actionType === 'CREATE_TICKET' ? proposal.value : null,
+)
+const serviceRequestProposal = computed(() =>
+  proposal.value?.actionType === 'SUBMIT_SERVICE_REQUEST' ? proposal.value : null,
+)
 const categoryName = computed(() => {
-  const categoryId = proposal.value?.payload.categoryId
+  const categoryId = ticketProposal.value?.payload.categoryId
   if (!categoryId) return ''
   return categories.value.find((item) => item.id === categoryId)?.name ?? categoryId
+})
+const serviceCatalogItemName = computed(() => {
+  const catalogItemId = serviceRequestProposal.value?.payload.catalogItemId
+  if (!catalogItemId) return ''
+  return serviceCatalogItems.value.find((item) => item.id === catalogItemId)?.name ?? catalogItemId
 })
 
 const workspaceMode = computed(() => workspaceModeFor(session.user))
@@ -59,6 +97,22 @@ const presentation = computed(() => {
       description: '在全局授权范围内检查工单和知识证据，所有业务写入仍需人工确认。',
       welcomeTitle: '从全组织服务数据中获得可审计的治理线索',
       welcomeDescription: 'Agent 工具仍受白名单、轮次、超时和审计约束，不会获得任意系统写权限。',
+    }
+  }
+  if (workspaceMode.value === 'LEAD_ENGINEER') {
+    return {
+      title: '首席工程师 Copilot',
+      description: '结合全组织工单与企业知识辅助跨部门排障，工具调用和引用来源全程可见。',
+      welcomeTitle: '从全组织工单与可信知识中形成可执行的处理建议',
+      welcomeDescription: 'Copilot 可以读取授权范围内的工单和知识，但不能获得管理员权限或绕过人工确认。',
+    }
+  }
+  if (workspaceMode.value === 'APPROVER') {
+    return {
+      title: '审批 Copilot',
+      description: '结合本人服务记录与可信知识辅助判断，审批决定始终由你在申请详情中完成。',
+      welcomeTitle: '在不放宽审批权限的前提下获得可追溯建议',
+      welcomeDescription: 'Copilot 可以读取你本人的申请和授权知识，但不能代替你审批、接单或完成履约。',
     }
   }
   if (workspaceMode.value === 'ENGINEER') {
@@ -85,6 +139,20 @@ const suggestions = computed(() => {
       '说明一次受控 Agent 创建工单提案时有哪些人工确认边界。',
     ]
   }
+  if (workspaceMode.value === 'LEAD_ENGINEER') {
+    return [
+      '列出全组织最近的工单，并按部门、处理状态给出跟进建议。',
+      '检索 VPN 认证失败处理手册，并给出可以协调各部门执行的排查步骤。',
+      '说明首席工程师读取跨部门工单时会执行哪些权限校验。',
+    ]
+  }
+  if (workspaceMode.value === 'APPROVER') {
+    return [
+      '列出我本人最近的服务申请，并说明当前进度。',
+      '检索软件许可证申请规范，并给出审批时需要核对的证据。',
+      '说明 Agent 为什么不能替我审批或直接完成服务申请。',
+    ]
+  }
   if (workspaceMode.value === 'ENGINEER') {
     return [
       '列出当前部门最近的工单，并按处理状态给出跟进建议。',
@@ -95,6 +163,8 @@ const suggestions = computed(() => {
   return [
     'VPN 认证失败应该怎么处理？请引用公司知识库。',
     '列出我最近的工单，并说明当前状态。',
+    '列出我最近的服务申请，并说明审批或履约进度。',
+    '帮我生成一个软件许可证服务申请提案，先不要提交。',
     '帮我生成一个网络故障工单提案，先不要创建。',
   ]
 })
@@ -103,17 +173,70 @@ async function loadReferenceData(): Promise<void> {
   loadingConversations.value = true
   conversationsError.value = ''
   try {
-    const [conversationPage, ticketCategories] = await Promise.all([
+    const [conversationPage, ticketCategories, catalogItems] = await Promise.all([
       agentApi.conversations(0, 30),
       ticketApi.categories(),
+      serviceCatalogApi.list(),
     ])
     conversations.value = conversationPage.items
     categories.value = ticketCategories
+    serviceCatalogItems.value = catalogItems
   } catch (error: unknown) {
     conversationsError.value = getErrorMessage(error)
   } finally {
     loadingConversations.value = false
   }
+}
+
+async function scrollToLatestMessage(): Promise<void> {
+  await nextTick()
+  const container = assistantContentRef.value
+  if (container) {
+    container.scrollTop = container.scrollHeight
+  }
+}
+
+function clearConversationHistory(): void {
+  historyLoadSequence += 1
+  conversationMessages.value = []
+  loadingMessages.value = false
+  messagesError.value = ''
+  messagesTotal.value = 0
+}
+
+async function loadConversationHistory(conversationId: string): Promise<boolean> {
+  const sequence = ++historyLoadSequence
+  loadingMessages.value = true
+  messagesError.value = ''
+  conversationMessages.value = []
+  messagesTotal.value = 0
+  let loaded = false
+
+  try {
+    const page = await agentApi.conversationMessages(conversationId, 0, 100)
+    if (sequence !== historyLoadSequence || currentConversationId.value !== conversationId) {
+      return false
+    }
+    conversationMessages.value = sortConversationMessagesChronologically(page.items).map((item) => ({
+      ...item,
+      citations: deduplicateAgentCitations(item.citations),
+    }))
+    messagesTotal.value = page.total
+    loaded = true
+  } catch (error: unknown) {
+    if (sequence === historyLoadSequence && currentConversationId.value === conversationId) {
+      messagesError.value = getErrorMessage(error)
+    }
+  } finally {
+    if (sequence === historyLoadSequence) {
+      loadingMessages.value = false
+    }
+  }
+
+  if (loaded) {
+    await scrollToLatestMessage()
+  }
+  return loaded
 }
 
 function resetRunOutput(): void {
@@ -131,16 +254,45 @@ function resetRunOutput(): void {
 function newConversation(): void {
   currentConversationId.value = null
   message.value = ''
+  clearConversationHistory()
   resetRunOutput()
 }
 
-function selectConversation(conversation: ConversationSummary): void {
+async function selectConversation(conversation: ConversationSummary): Promise<void> {
   currentConversationId.value = conversation.id
   resetRunOutput()
+  await loadConversationHistory(conversation.id)
+}
+
+function selectConversationFromPicker(event: Event): void {
+  const conversationId = (event.target as HTMLSelectElement).value
+  if (!conversationId) {
+    newConversation()
+    return
+  }
+  const conversation = conversations.value.find((item) => item.id === conversationId)
+  if (conversation) {
+    void selectConversation(conversation)
+  }
 }
 
 function useSuggestion(value: string): void {
   message.value = value
+}
+
+function messageRoleLabel(role: ConversationMessage['role']): string {
+  const labels: Record<ConversationMessage['role'], string> = {
+    USER: '你',
+    ASSISTANT: 'Agent',
+    TOOL: '工具结果',
+  }
+  return labels[role]
+}
+
+function handleComposerKeydown(event: KeyboardEvent): void {
+  if (!shouldSendMessageOnKeydown(event, composerComposing.value)) return
+  event.preventDefault()
+  void submit()
 }
 
 function handleStreamEvent(event: AgentStreamEvent): void {
@@ -207,11 +359,32 @@ async function submit(): Promise<void> {
     currentConversationId.value = created.conversationId
     currentRunId.value = created.runId
     runStatus.value = created.status
+    messagesError.value = ''
+    loadingMessages.value = false
+    conversationMessages.value = [
+      ...conversationMessages.value,
+      {
+        id: `pending-${created.runId}`,
+        runId: created.runId,
+        role: 'USER',
+        content: prompt,
+        citations: [],
+        createdAt: new Date().toISOString(),
+      },
+    ]
+    messagesTotal.value = Math.max(messagesTotal.value + 1, conversationMessages.value.length)
     message.value = ''
+    composerComposing.value = false
+    await scrollToLatestMessage()
 
     streamAbortController = new AbortController()
     await agentApi.streamRun(created.runId, streamAbortController.signal, handleStreamEvent)
     await loadReferenceData()
+    const historyLoaded = await loadConversationHistory(created.conversationId)
+    if (historyLoaded && currentRunId.value === created.runId) {
+      assistantText.value = ''
+      citations.value = []
+    }
   } catch (error: unknown) {
     if (error instanceof DOMException && error.name === 'AbortError') return
     runStatus.value = 'FAILED'
@@ -225,11 +398,18 @@ async function submit(): Promise<void> {
 async function confirmProposal(): Promise<void> {
   const current = proposal.value
   if (!current || current.status !== 'PENDING') return
+  const isServiceRequest = current.actionType === 'SUBMIT_SERVICE_REQUEST'
   try {
     await ElMessageBox.confirm(
-      '确认后将按预览内容创建一张工单。该动作具备幂等保护，但不能在此处修改参数。',
-      '确认执行工单提案',
-      { type: 'warning', confirmButtonText: '确认创建', cancelButtonText: '返回检查' },
+      isServiceRequest
+        ? '确认后将按冻结内容提交服务申请，并进入审批或履约队列。该动作具备幂等保护。'
+        : '确认后将按预览内容创建一张工单。该动作具备幂等保护，但不能在此处修改参数。',
+      isServiceRequest ? '确认提交服务申请提案' : '确认执行工单提案',
+      {
+        type: 'warning',
+        confirmButtonText: isServiceRequest ? '确认提交' : '确认创建',
+        cancelButtonText: '返回检查',
+      },
     )
   } catch {
     return
@@ -239,7 +419,9 @@ async function confirmProposal(): Promise<void> {
   try {
     proposal.value = await agentApi.confirmProposal(current.id, `confirm-${crypto.randomUUID()}`)
     runStatus.value = 'COMPLETED'
-    ElMessage.success('工单已创建，重复确认不会产生第二张工单')
+    ElMessage.success(isServiceRequest
+      ? '服务申请已提交，重复确认不会产生第二条申请'
+      : '工单已创建，重复确认不会产生第二张工单')
   } catch (error: unknown) {
     ElMessage.error(getErrorMessage(error))
   } finally {
@@ -254,7 +436,9 @@ async function rejectProposal(): Promise<void> {
   try {
     proposal.value = await agentApi.rejectProposal(current.id)
     runStatus.value = 'COMPLETED'
-    ElMessage.success('提案已拒绝，未创建工单')
+    ElMessage.success(current.actionType === 'SUBMIT_SERVICE_REQUEST'
+      ? '提案已拒绝，未提交服务申请'
+      : '提案已拒绝，未创建工单')
   } catch (error: unknown) {
     ElMessage.error(getErrorMessage(error))
   } finally {
@@ -262,14 +446,20 @@ async function rejectProposal(): Promise<void> {
   }
 }
 
-async function openExecutedTicket(): Promise<void> {
-  const ticketId = proposal.value?.executedResourceId
-  if (ticketId) await router.push({ name: 'ticket-detail', params: { id: ticketId } })
+async function openExecutedResource(): Promise<void> {
+  const current = proposal.value
+  const resourceId = current?.executedResourceId
+  if (!current || !resourceId) return
+  await router.push(current.actionType === 'SUBMIT_SERVICE_REQUEST'
+    ? { name: 'service-request-detail', params: { id: resourceId } }
+    : { name: 'ticket-detail', params: { id: resourceId } })
 }
 
 function toolLabel(toolName: string): string {
   const ticketScopeLabel = workspaceMode.value === 'ADMIN'
     ? '查询全局授权工单'
+    : workspaceMode.value === 'LEAD_ENGINEER'
+      ? '查询全组织工单'
     : workspaceMode.value === 'ENGINEER'
       ? '查询部门工单'
       : '查询我的工单'
@@ -277,13 +467,18 @@ function toolLabel(toolName: string): string {
     search_knowledge: '检索企业知识',
     list_my_tickets: ticketScopeLabel,
     get_ticket_detail: '读取工单详情',
+    list_my_service_requests: '查询我的服务申请',
     propose_create_ticket: '生成工单提案',
+    propose_service_request: '生成服务申请提案',
   }
   return labels[toolName] ?? toolName
 }
 
 onMounted(loadReferenceData)
-onBeforeUnmount(() => streamAbortController?.abort())
+onBeforeUnmount(() => {
+  historyLoadSequence += 1
+  streamAbortController?.abort()
+})
 </script>
 
 <template>
@@ -312,6 +507,7 @@ onBeforeUnmount(() => streamAbortController?.abort())
             type="button"
             class="conversation-item"
             :class="{ 'conversation-item--active': currentConversationId === conversation.id }"
+            :aria-pressed="currentConversationId === conversation.id"
             @click="selectConversation(conversation)"
           >
             <span>{{ conversation.title }}</span>
@@ -320,6 +516,26 @@ onBeforeUnmount(() => streamAbortController?.abort())
         </div>
         <p v-else class="conversation-empty">完成一次提问后，会话会出现在这里。</p>
       </aside>
+
+      <div class="mobile-conversation-picker surface-card">
+        <label for="mobile-conversation">选择历史会话</label>
+        <select
+          id="mobile-conversation"
+          :value="currentConversationId ?? ''"
+          :disabled="loadingConversations || Boolean(conversationsError)"
+          @change="selectConversationFromPicker"
+        >
+          <option value="">新建会话</option>
+          <option v-for="conversation in conversations" :key="conversation.id" :value="conversation.id">
+            {{ conversation.title }}
+          </option>
+        </select>
+        <span v-if="loadingConversations" role="status">正在加载会话…</span>
+        <div v-else-if="conversationsError" class="mobile-conversation-error" role="alert">
+          <span>{{ conversationsError }}</span>
+          <el-button text type="primary" @click="loadReferenceData">重试</el-button>
+        </div>
+      </div>
 
       <section class="assistant-panel surface-card" aria-label="Agent 对话工作区">
         <header class="assistant-panel__header">
@@ -333,8 +549,8 @@ onBeforeUnmount(() => streamAbortController?.abort())
           <StatusBadge v-if="runStatus" :status="runStatus" />
         </header>
 
-        <div class="assistant-content" aria-live="polite">
-          <div v-if="!currentRunId && !assistantText && !proposal" class="agent-welcome">
+        <div ref="assistantContentRef" class="assistant-content">
+          <div v-if="showWelcome" class="agent-welcome">
             <span class="agent-welcome__icon"><el-icon :size="30" aria-hidden="true"><Connection /></el-icon></span>
             <h2>{{ presentation.welcomeTitle }}</h2>
             <p>{{ presentation.welcomeDescription }}</p>
@@ -345,69 +561,148 @@ onBeforeUnmount(() => streamAbortController?.abort())
             </div>
           </div>
 
-          <div v-else class="run-output">
-            <div v-if="sending && !assistantText && !proposal" class="agent-progress" role="status">
-              <el-icon class="is-loading" aria-hidden="true"><Connection /></el-icon>
-              <span>Agent 正在执行受控工具循环…</span>
+          <div
+            v-else
+            class="conversation-log"
+            role="log"
+            aria-live="polite"
+            :aria-busy="loadingMessages"
+            aria-label="Agent 会话消息"
+          >
+            <div v-if="loadingMessages" class="history-loading" role="status">
+              <span>正在加载会话历史…</span>
+              <el-skeleton :rows="4" animated />
             </div>
 
-            <div v-if="toolTraces.length > 0" class="trace-card">
-              <h2>工具执行轨迹</h2>
-              <ul>
-                <li v-for="trace in toolTraces" :key="trace.toolCallId">
-                  <el-icon aria-hidden="true"><CircleCheck v-if="trace.status === 'COMPLETED'" /><Connection v-else /></el-icon>
-                  <span>{{ toolLabel(trace.toolName) }}</span>
-                  <StatusBadge :status="trace.status" />
-                </li>
-              </ul>
-            </div>
-
-            <article v-if="assistantText" class="assistant-answer">
-              <div class="answer-heading"><el-icon aria-hidden="true"><ChatLineRound /></el-icon><h2>Agent 回答</h2></div>
-              <p>{{ assistantText }}</p>
-            </article>
-
-            <section v-if="citations.length > 0" class="citation-section" aria-label="回答来源">
-              <h2><el-icon aria-hidden="true"><Document /></el-icon>引用来源</h2>
-              <article v-for="citation in citations" :key="`${citation.documentId}-${citation.location}`" class="citation-card">
-                <div>
-                  <strong>{{ citation.documentTitle }}</strong>
-                  <span>版本 {{ citation.version }} · {{ citation.location }}</span>
-                </div>
-                <p>{{ citation.excerpt }}</p>
-              </article>
-            </section>
-
-            <section v-if="proposal" class="proposal-card" aria-labelledby="proposal-title">
-              <div class="proposal-card__header">
-                <div>
-                  <span class="proposal-kicker">人工确认点</span>
-                  <h2 id="proposal-title">创建工单提案</h2>
-                </div>
-                <StatusBadge :status="proposal.status" />
-              </div>
-              <dl>
-                <div><dt>标题</dt><dd>{{ proposal.payload.title }}</dd></div>
-                <div><dt>分类</dt><dd>{{ categoryName }}</dd></div>
-                <div><dt>优先级</dt><dd>{{ proposal.payload.priority }}</dd></div>
-                <div class="proposal-description"><dt>问题描述</dt><dd>{{ proposal.payload.description }}</dd></div>
-                <div><dt>有效期至</dt><dd>{{ formatDateTime(proposal.expiresAt) }}</dd></div>
-                <div><dt>载荷校验</dt><dd class="mono" :title="proposal.payloadHash">{{ proposal.payloadHash.slice(0, 16) }}…</dd></div>
-              </dl>
-              <p class="proposal-note">确认时服务端会重新校验所有者、权限、过期时间和载荷哈希。</p>
-              <div v-if="proposal.status === 'PENDING'" class="proposal-actions">
-                <el-button :disabled="decidingProposal" @click="rejectProposal">拒绝</el-button>
-                <el-button type="primary" :loading="decidingProposal" :icon="Promotion" @click="confirmProposal">
-                  确认并创建工单
-                </el-button>
-              </div>
-              <el-button v-else-if="proposal.status === 'EXECUTED' && proposal.executedResourceId" type="primary" plain @click="openExecutedTicket">
-                查看已创建工单
+            <div v-else-if="messagesError" class="history-state history-state--error" role="alert">
+              <strong>会话历史加载失败</strong>
+              <span>{{ messagesError }}</span>
+              <el-button type="primary" plain @click="currentConversationId && loadConversationHistory(currentConversationId)">
+                重新加载
               </el-button>
-            </section>
+            </div>
 
-            <div v-if="runError" class="error-panel" role="alert">
-              <span>{{ runError }}</span>
+            <template v-else>
+              <p v-if="historyLimited" class="history-limit" role="status">
+                仅展示最近 100 条消息（共 {{ messagesTotal }} 条）
+              </p>
+              <div v-if="conversationMessages.length > 0" class="history-message-list">
+                <article
+                  v-for="historyMessage in conversationMessages"
+                  :key="historyMessage.id"
+                  class="history-message"
+                  :class="`history-message--${historyMessage.role.toLowerCase()}`"
+                  :aria-label="`${messageRoleLabel(historyMessage.role)}的消息`"
+                >
+                  <header>
+                    <strong>{{ messageRoleLabel(historyMessage.role) }}</strong>
+                    <time :datetime="historyMessage.createdAt">{{ formatDateTime(historyMessage.createdAt) }}</time>
+                  </header>
+                  <p>{{ historyMessage.content }}</p>
+                  <section
+                    v-if="historyMessage.citations.length > 0"
+                    class="history-citations"
+                    :aria-label="`${messageRoleLabel(historyMessage.role)}消息的引用来源`"
+                  >
+                    <h3><el-icon aria-hidden="true"><Document /></el-icon>引用来源</h3>
+                    <article
+                      v-for="citation in historyMessage.citations"
+                      :key="`${citation.documentId}-${citation.location}`"
+                      class="citation-card"
+                    >
+                      <div>
+                        <strong>{{ citation.documentTitle }}</strong>
+                        <span>版本 {{ citation.version }} · {{ citation.location }}</span>
+                      </div>
+                      <p>{{ citation.excerpt }}</p>
+                    </article>
+                  </section>
+                </article>
+              </div>
+              <div
+                v-else-if="currentConversationId && !hasRunOutput"
+                class="history-state"
+                role="status"
+              >
+                <strong>这个会话还没有消息</strong>
+                <span>发送问题后，完整对话会保存在这里。</span>
+              </div>
+            </template>
+
+            <div v-if="hasRunOutput" class="run-output">
+              <div v-if="sending && !assistantText && !proposal" class="agent-progress" role="status">
+                <el-icon class="is-loading" aria-hidden="true"><Connection /></el-icon>
+                <span>Agent 正在执行受控工具循环…</span>
+              </div>
+
+              <div v-if="toolTraces.length > 0" class="trace-card">
+                <h2>工具执行轨迹</h2>
+                <ul>
+                  <li v-for="trace in toolTraces" :key="trace.toolCallId">
+                    <el-icon aria-hidden="true"><CircleCheck v-if="trace.status === 'COMPLETED'" /><Connection v-else /></el-icon>
+                    <span>{{ toolLabel(trace.toolName) }}</span>
+                    <StatusBadge :status="trace.status" />
+                  </li>
+                </ul>
+              </div>
+
+              <article v-if="assistantText" class="assistant-answer">
+                <div class="answer-heading"><el-icon aria-hidden="true"><ChatLineRound /></el-icon><h2>Agent 回答</h2></div>
+                <p>{{ assistantText }}</p>
+              </article>
+
+              <section v-if="citations.length > 0" class="citation-section" aria-label="回答来源">
+                <h2><el-icon aria-hidden="true"><Document /></el-icon>引用来源</h2>
+                <article v-for="citation in citations" :key="`${citation.documentId}-${citation.location}`" class="citation-card">
+                  <div>
+                    <strong>{{ citation.documentTitle }}</strong>
+                    <span>版本 {{ citation.version }} · {{ citation.location }}</span>
+                  </div>
+                  <p>{{ citation.excerpt }}</p>
+                </article>
+              </section>
+
+              <section v-if="proposal" class="proposal-card" aria-labelledby="proposal-title">
+                <div class="proposal-card__header">
+                  <div>
+                    <span class="proposal-kicker">人工确认点</span>
+                    <h2 id="proposal-title">
+                      {{ proposal.actionType === 'SUBMIT_SERVICE_REQUEST' ? '提交服务申请提案' : '创建工单提案' }}
+                    </h2>
+                  </div>
+                  <StatusBadge :status="proposal.status" />
+                </div>
+                <dl v-if="ticketProposal">
+                  <div><dt>标题</dt><dd>{{ ticketProposal.payload.title }}</dd></div>
+                  <div><dt>分类</dt><dd>{{ categoryName }}</dd></div>
+                  <div><dt>优先级</dt><dd>{{ ticketProposal.payload.priority }}</dd></div>
+                  <div class="proposal-description"><dt>问题描述</dt><dd>{{ ticketProposal.payload.description }}</dd></div>
+                  <div><dt>有效期至</dt><dd>{{ formatDateTime(proposal.expiresAt) }}</dd></div>
+                  <div><dt>载荷校验</dt><dd class="mono" :title="proposal.payloadHash">{{ proposal.payloadHash.slice(0, 16) }}…</dd></div>
+                </dl>
+                <dl v-else-if="serviceRequestProposal">
+                  <div><dt>申请主题</dt><dd>{{ serviceRequestProposal.payload.subject }}</dd></div>
+                  <div><dt>标准服务</dt><dd>{{ serviceCatalogItemName }}</dd></div>
+                  <div><dt>期望日期</dt><dd>{{ serviceRequestProposal.payload.neededBy ?? '未指定' }}</dd></div>
+                  <div class="proposal-description"><dt>业务用途与必要性</dt><dd>{{ serviceRequestProposal.payload.justification }}</dd></div>
+                  <div><dt>有效期至</dt><dd>{{ formatDateTime(proposal.expiresAt) }}</dd></div>
+                  <div><dt>载荷校验</dt><dd class="mono" :title="proposal.payloadHash">{{ proposal.payloadHash.slice(0, 16) }}…</dd></div>
+                </dl>
+                <p class="proposal-note">确认时服务端会重新校验所有者、权限、过期时间和载荷哈希。</p>
+                <div v-if="proposal.status === 'PENDING'" class="proposal-actions">
+                  <el-button :disabled="decidingProposal" @click="rejectProposal">拒绝</el-button>
+                  <el-button type="primary" :loading="decidingProposal" :icon="Promotion" @click="confirmProposal">
+                    {{ proposal.actionType === 'SUBMIT_SERVICE_REQUEST' ? '确认并提交申请' : '确认并创建工单' }}
+                  </el-button>
+                </div>
+                <el-button v-else-if="proposal.status === 'EXECUTED' && proposal.executedResourceId" type="primary" plain @click="openExecutedResource">
+                  {{ proposal.actionType === 'SUBMIT_SERVICE_REQUEST' ? '查看已提交申请' : '查看已创建工单' }}
+                </el-button>
+              </section>
+
+              <div v-if="runError" class="error-panel" role="alert">
+                <span>{{ runError }}</span>
+              </div>
             </div>
           </div>
         </div>
@@ -422,13 +717,23 @@ onBeforeUnmount(() => streamAbortController?.abort())
             maxlength="4000"
             resize="none"
             show-word-limit
-            placeholder="描述问题，或要求 Agent 先生成工单提案…"
-            :disabled="sending || proposal?.status === 'PENDING'"
-            @keydown.ctrl.enter="submit"
+            placeholder="描述问题，或要求 Agent 先生成工单/服务申请提案…"
+            :disabled="composerDisabled"
+            aria-describedby="agent-message-hint"
+            @compositionstart="composerComposing = true"
+            @compositionend="composerComposing = false"
+            @keydown="handleComposerKeydown"
           />
           <div class="composer__footer">
-            <span>Ctrl + Enter 发送 · 不要输入密码、Token 或 MFA 验证码</span>
-            <el-button type="primary" native-type="submit" :icon="Promotion" :loading="sending" :disabled="!canSend">
+            <span id="agent-message-hint">Enter 发送 · Shift + Enter 换行 · 不要输入密码、Token 或 MFA 验证码</span>
+            <el-button
+              type="primary"
+              native-type="submit"
+              :icon="Promotion"
+              :loading="sending"
+              :disabled="!canSend"
+              aria-label="发送消息"
+            >
               发送
             </el-button>
           </div>
@@ -483,8 +788,21 @@ onBeforeUnmount(() => streamAbortController?.abort())
 
 .conversation-item span { overflow: hidden; font-size: 13px; font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
 .conversation-item:hover { background: var(--color-surface-muted); }
-.conversation-item--active { background: var(--color-info-soft); border-color: color-mix(in srgb, var(--color-accent) 30%, transparent); }
+.conversation-item:focus-visible,
+.suggestion-list button:focus-visible,
+.mobile-conversation-picker select:focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: 2px;
+}
+.conversation-item--active {
+  color: var(--color-accent);
+  background: var(--color-info-soft);
+  border-color: color-mix(in srgb, var(--color-accent) 45%, transparent);
+  box-shadow: inset 3px 0 0 var(--color-accent);
+}
 .conversation-empty { padding: 20px 16px; margin: 0; color: var(--color-text-muted); font-size: 13px; }
+
+.mobile-conversation-picker { display: none; }
 
 .assistant-panel { display: grid; grid-template-rows: auto minmax(320px, 1fr) auto; min-width: 0; overflow: hidden; }
 .assistant-panel__header { display: flex; min-height: 68px; padding: 12px 18px; align-items: center; justify-content: space-between; border-bottom: 1px solid var(--color-border); }
@@ -502,7 +820,61 @@ onBeforeUnmount(() => streamAbortController?.abort())
 .suggestion-list button { padding: 12px 14px; color: var(--color-secondary); text-align: left; background: var(--color-surface); border: 1px solid var(--color-border); border-radius: 8px; cursor: pointer; }
 .suggestion-list button:hover { color: var(--color-accent); border-color: var(--color-accent); }
 
-.run-output { display: grid; max-width: 860px; margin: 0 auto; gap: 16px; }
+.conversation-log { display: grid; width: min(100%, 860px); margin: 0 auto; gap: 16px; }
+.history-loading { display: grid; gap: 14px; color: var(--color-text-muted); font-size: 13px; }
+.history-state {
+  display: grid;
+  padding: 28px 20px;
+  gap: 6px;
+  color: var(--color-text-muted);
+  text-align: center;
+  background: var(--color-surface-muted);
+  border: 1px dashed var(--color-border);
+  border-radius: var(--radius-md);
+  justify-items: center;
+}
+.history-state strong { color: var(--color-foreground); }
+.history-state--error { color: var(--color-destructive); }
+.history-limit {
+  padding: 8px 12px;
+  margin: 0;
+  color: var(--color-text-muted);
+  text-align: center;
+  background: var(--color-surface-muted);
+  border-radius: var(--radius-sm);
+  font-size: 12px;
+}
+.history-message-list { display: grid; gap: 16px; }
+.history-message {
+  display: grid;
+  width: min(82%, 720px);
+  padding: 14px 16px;
+  gap: 10px;
+  background: var(--color-surface);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  box-shadow: var(--shadow-sm);
+}
+.history-message--user {
+  color: var(--color-foreground);
+  background: var(--color-info-soft);
+  border-color: color-mix(in srgb, var(--color-accent) 35%, var(--color-border));
+  justify-self: end;
+}
+.history-message--assistant,
+.history-message--tool { justify-self: start; }
+.history-message--tool {
+  background: var(--color-surface-muted);
+  border-style: dashed;
+}
+.history-message > header { display: flex; gap: 16px; align-items: baseline; justify-content: space-between; }
+.history-message > header strong { font-size: 13px; }
+.history-message > header time { color: var(--color-text-muted); font-size: 11px; }
+.history-message > p { margin: 0; line-height: 1.65; overflow-wrap: anywhere; white-space: pre-wrap; }
+.history-citations { display: grid; padding-top: 10px; gap: 8px; border-top: 1px solid var(--color-border); }
+.history-citations h3 { display: flex; margin: 0; gap: 6px; align-items: center; color: var(--color-accent); font-size: 12px; }
+
+.run-output { display: grid; width: 100%; gap: 16px; }
 .agent-progress { display: flex; gap: 10px; align-items: center; color: var(--color-text-muted); }
 .trace-card,
 .assistant-answer,
@@ -547,8 +919,29 @@ onBeforeUnmount(() => streamAbortController?.abort())
 @media (max-width: 767px) {
   .agent-layout { display: block; min-height: auto; }
   .conversation-panel { display: none; }
+  .mobile-conversation-picker {
+    display: grid;
+    padding: 14px;
+    margin-bottom: 12px;
+    gap: 7px;
+  }
+  .mobile-conversation-picker label { font-size: 13px; font-weight: 600; }
+  .mobile-conversation-picker select {
+    width: 100%;
+    min-height: 44px;
+    padding: 0 12px;
+    color: var(--color-foreground);
+    background: var(--color-surface);
+    border: 1px solid var(--color-border);
+    border-radius: var(--radius-sm);
+    font: inherit;
+  }
+  .mobile-conversation-picker > span,
+  .mobile-conversation-error { color: var(--color-text-muted); font-size: 12px; }
+  .mobile-conversation-error { display: flex; gap: 8px; align-items: center; justify-content: space-between; }
   .assistant-content { max-height: none; padding: 16px; }
   .assistant-panel { min-height: calc(100dvh - 190px); }
+  .history-message { width: 100%; }
   .proposal-card dl { grid-template-columns: 1fr; }
   .proposal-description { grid-column: auto; }
   .citation-card > div,

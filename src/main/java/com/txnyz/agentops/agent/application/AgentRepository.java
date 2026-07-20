@@ -19,6 +19,10 @@ public interface AgentRepository {
 
     List<Message> listMessages(String conversationId, int limit);
 
+    List<Message> listMessagePage(String conversationId, int offset, int limit);
+
+    long countMessages(String conversationId);
+
     void insertRun(AgentRun run);
 
     Optional<AgentRun> findRun(String id);

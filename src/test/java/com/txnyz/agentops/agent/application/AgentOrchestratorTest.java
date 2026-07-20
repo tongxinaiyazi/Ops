@@ -112,9 +112,6 @@ class AgentOrchestratorTest {
 
     @Test
     void explicitProposalIntentRestrictsAndForcesTheWriteProposalTool() {
-        assertThat(AgentOrchestrator.explicitlyRequestsProposal("请帮我创建一张 VPN 工单")).isTrue();
-        assertThat(AgentOrchestrator.explicitlyRequestsProposal("只回答问题，不要创建工单")).isFalse();
-        assertThat(AgentOrchestrator.explicitlyRequestsProposal("只生成提案，先不要创建工单")).isTrue();
         ToolCallback proposal = org.mockito.Mockito.mock(ToolCallback.class);
         when(proposal.getToolDefinition()).thenReturn(ToolDefinition.builder()
                 .name("propose_create_ticket")
@@ -142,6 +139,38 @@ class AgentOrchestratorTest {
                 "type", "function", "function", Map.of("name", "propose_create_ticket")));
         assertThat(promptCaptor.getValue().getInstructions().getFirst().getText())
                 .contains("id=category-1", "必须直接调用 propose_create_ticket");
+    }
+
+    @Test
+    void serviceRequestIntentForcesOnlyTheServiceRequestProposalTool() {
+        ToolCallback ticketProposal = org.mockito.Mockito.mock(ToolCallback.class);
+        when(ticketProposal.getToolDefinition()).thenReturn(ToolDefinition.builder()
+                .name("propose_create_ticket").description("ticket proposal").inputSchema("{}").build());
+        ToolCallback serviceRequestProposal = org.mockito.Mockito.mock(ToolCallback.class);
+        when(serviceRequestProposal.getToolDefinition()).thenReturn(ToolDefinition.builder()
+                .name("propose_service_request").description("service request proposal").inputSchema("{}").build());
+        when(tools.createTools(USER, "run-1")).thenReturn(new AgentToolService.ToolSet(
+                List.of(ticketProposal, serviceRequestProposal), new AgentToolService.AgentRunContext()));
+        when(tools.serviceRequestCatalogGuidance(USER))
+                .thenReturn("id=catalog-1; name=软件许可证申请");
+        ChatResponse response = new ChatResponse(
+                List.of(new Generation(new AssistantMessage("等待服务申请提案工具"))),
+                ChatResponseMetadata.builder().build());
+        when(chatModel.call(org.mockito.ArgumentMatchers.any(Prompt.class))).thenReturn(response);
+
+        orchestrator(Clock.fixed(NOW, ZoneId.of("UTC")))
+                .run(run(), USER, "帮我生成软件许可证服务申请提案");
+
+        ArgumentCaptor<Prompt> promptCaptor = ArgumentCaptor.forClass(Prompt.class);
+        verify(chatModel).call(promptCaptor.capture());
+        OpenAiChatOptions options = (OpenAiChatOptions) promptCaptor.getValue().getOptions();
+        assertThat(options.getToolCallbacks())
+                .extracting(callback -> callback.getToolDefinition().name())
+                .containsExactly("propose_service_request");
+        assertThat(options.getToolChoice()).isEqualTo(Map.of(
+                "type", "function", "function", Map.of("name", "propose_service_request")));
+        assertThat(promptCaptor.getValue().getInstructions().getFirst().getText())
+                .contains("id=catalog-1", "不能改成普通故障工单");
     }
 
     private AgentOrchestrator orchestrator(Clock clock) {

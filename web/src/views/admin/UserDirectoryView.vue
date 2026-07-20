@@ -23,6 +23,7 @@ const total = ref(0)
 function roleLabel(value: string): string {
   const labels: Record<string, string> = {
     ADMIN: '系统管理员',
+    LEAD_ENGINEER: '首席服务台工程师',
     ENGINEER: '服务台工程师',
     EMPLOYEE: '企业员工',
   }
@@ -87,6 +88,7 @@ onMounted(load)
         />
         <el-select v-model="role" clearable aria-label="按角色筛选用户" placeholder="全部角色">
           <el-option label="系统管理员" value="ADMIN" />
+          <el-option label="首席服务台工程师" value="LEAD_ENGINEER" />
           <el-option label="服务台工程师" value="ENGINEER" />
           <el-option label="企业员工" value="EMPLOYEE" />
         </el-select>

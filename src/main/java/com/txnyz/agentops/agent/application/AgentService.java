@@ -86,7 +86,7 @@ public class AgentService {
         String runId = UUID.randomUUID().toString();
         AgentRepository.AgentRun run = new AgentRepository.AgentRun(
                 runId, conversation.id(), user.id(), AgentRunState.QUEUED, orchestrator.modelName(),
-                "agent-system-v2", "service-desk-tools-v2", 0, null, null, null,
+                "agent-system-v3", "service-desk-tools-v3", 0, null, null, null,
                 now, null, 0, now);
         repository.insertRun(run);
         repository.insertMessage(new AgentRepository.Message(
@@ -110,6 +110,19 @@ public class AgentService {
         return PageResponse.of(
                 repository.listConversations(user.id(), page * size, size),
                 page, size, repository.countConversations(user.id()));
+    }
+
+    @Transactional(readOnly = true)
+    public PageResponse<AgentRepository.Message> messages(String conversationId, int page, int size) {
+        CurrentUser user = requireAgentUser();
+        AgentRepository.Conversation conversation = repository.findConversation(conversationId)
+                .orElseThrow(() -> ApiException.notFound("CONVERSATION_NOT_FOUND", "会话不存在"));
+        if (!conversation.ownerId().equals(user.id())) {
+            throw ApiException.notFound("CONVERSATION_NOT_FOUND", "会话不存在");
+        }
+        return PageResponse.of(
+                repository.listMessagePage(conversationId, page * size, size),
+                page, size, repository.countMessages(conversationId));
     }
 
     @Transactional(readOnly = true)

@@ -101,7 +101,7 @@
         JOIN user_roles ur ON ur.user_id = u.id
         JOIN roles r ON r.id = ur.role_id
         WHERE u.status = 'ACTIVE'
-          AND r.code = 'ENGINEER'
+          AND r.code IN ('ENGINEER', 'LEAD_ENGINEER')
           AND (#{allDepartments} = TRUE OR u.department_id = #{departmentId})
         ORDER BY u.display_name, u.id
         LIMIT #{limit}

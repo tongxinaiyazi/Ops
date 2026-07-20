@@ -53,6 +53,17 @@ class UserDirectoryServiceTest {
     }
 
     @Test
+    void leadEngineerCanListAssignableEngineersAcrossDepartments() {
+        CurrentUser leadEngineer = user(
+                Set.of("LEAD_ENGINEER"), Set.of("TICKET_MANAGE", "TICKET_MANAGE_ALL"));
+        when(currentUserProvider.requireCurrentUser()).thenReturn(leadEngineer);
+
+        service.assignableUsers();
+
+        verify(repository).findAssignableUsers(leadEngineer.departmentId(), true, 100);
+    }
+
+    @Test
     void ordinaryEmployeeCannotEnumerateTheAssigneeDirectory() {
         when(currentUserProvider.requireCurrentUser())
                 .thenReturn(user(Set.of("EMPLOYEE"), Set.of("TICKET_CREATE")));
@@ -107,6 +118,19 @@ class UserDirectoryServiceTest {
                 .thenReturn(user(Set.of("ENGINEER"), Set.of("TICKET_MANAGE")));
 
         assertThatThrownBy(() -> service.directory(-1, 1000, null, null, "invalid-role"))
+                .isInstanceOfSatisfying(ApiException.class, exception -> {
+                    assertThat(exception.status().value()).isEqualTo(403);
+                    assertThat(exception.code()).isEqualTo("USER_DIRECTORY_FORBIDDEN");
+                });
+        verifyNoInteractions(repository);
+    }
+
+    @Test
+    void leadEngineerCannotReadTheAdministrativeUserDirectory() {
+        when(currentUserProvider.requireCurrentUser()).thenReturn(user(
+                Set.of("LEAD_ENGINEER"), Set.of("TICKET_MANAGE", "TICKET_MANAGE_ALL")));
+
+        assertThatThrownBy(() -> service.directory(0, 20, null, null, null))
                 .isInstanceOfSatisfying(ApiException.class, exception -> {
                     assertThat(exception.status().value()).isEqualTo(403);
                     assertThat(exception.code()).isEqualTo("USER_DIRECTORY_FORBIDDEN");

@@ -92,7 +92,7 @@ export interface DailyTicketTrend {
 }
 
 export interface DashboardSummary {
-  workspaceMode: 'EMPLOYEE' | 'ENGINEER' | 'ADMIN'
+  workspaceMode: 'EMPLOYEE' | 'ENGINEER' | 'LEAD_ENGINEER' | 'APPROVER' | 'ADMIN'
   scopeLabel: string
   openTickets: number
   slaAtRiskTickets: number
@@ -142,6 +142,17 @@ export interface ConversationSummary {
   lastRunStatus: AgentRunStatus | null
 }
 
+export type ConversationMessageRole = 'USER' | 'ASSISTANT' | 'TOOL'
+
+export interface ConversationMessage {
+  id: string
+  runId: string | null
+  role: ConversationMessageRole
+  content: string
+  citations: AgentCitation[]
+  createdAt: string
+}
+
 export type AgentRunStatus =
   | 'QUEUED'
   | 'RUNNING'
@@ -178,16 +189,33 @@ export interface CreateTicketProposalPayload {
   priority: TicketPriority
 }
 
-export interface ActionProposal {
+export interface SubmitServiceRequestProposalPayload {
+  catalogItemId: string
+  subject: string
+  justification: string
+  neededBy: string | null
+}
+
+interface ActionProposalBase {
   id: string
   runId: string
-  actionType: 'CREATE_TICKET'
-  payload: CreateTicketProposalPayload
   payloadHash: string
   expiresAt: string
   status: 'PENDING' | 'CONFIRMED' | 'REJECTED' | 'EXPIRED' | 'EXECUTED' | 'FAILED'
   executedResourceId?: string | null
 }
+
+export interface CreateTicketActionProposal extends ActionProposalBase {
+  actionType: 'CREATE_TICKET'
+  payload: CreateTicketProposalPayload
+}
+
+export interface SubmitServiceRequestActionProposal extends ActionProposalBase {
+  actionType: 'SUBMIT_SERVICE_REQUEST'
+  payload: SubmitServiceRequestProposalPayload
+}
+
+export type ActionProposal = CreateTicketActionProposal | SubmitServiceRequestActionProposal
 
 export type AgentStreamEvent =
   | { type: 'run.started'; runId: string }
@@ -228,4 +256,87 @@ export interface UserDirectoryItem {
   permissions: string[]
   lastLoginAt: string | null
   createdAt: string
+}
+
+export interface ServiceCatalogItem {
+  id: string
+  code: string
+  name: string
+  description: string
+  category: string
+  approvalRequired: boolean
+  ticketCategoryId: string
+  targetHours: number
+  enabled: boolean
+}
+
+export type ServiceRequestStatus =
+  | 'PENDING_APPROVAL'
+  | 'APPROVED'
+  | 'REJECTED'
+  | 'FULFILLING'
+  | 'COMPLETED'
+  | 'CANCELLED'
+
+export interface ServiceRequestSummary {
+  id: string
+  requestNo: string
+  catalogItemCode: string
+  catalogItemName: string
+  catalogCategory: string
+  subject: string
+  status: ServiceRequestStatus
+  source: 'MANUAL' | 'AGENT_PROPOSAL'
+  requesterName: string
+  requesterDepartmentName: string
+  approverName: string | null
+  fulfillmentAssigneeName: string | null
+  linkedTicketId: string | null
+  linkedTicketNo: string | null
+  neededBy: string | null
+  targetDueAt: string
+  updatedAt: string
+  version: number
+}
+
+export type ServiceRequestActivityType =
+  | 'CREATED'
+  | 'APPROVED'
+  | 'REJECTED'
+  | 'FULFILLMENT_STARTED'
+  | 'COMPLETED'
+  | 'CANCELLED'
+
+export interface ServiceRequestActivity {
+  id: string
+  type: ServiceRequestActivityType
+  actorName: string
+  fromStatus: ServiceRequestStatus | null
+  toStatus: ServiceRequestStatus | null
+  summary: string
+  occurredAt: string
+}
+
+export interface ServiceRequestDetail extends ServiceRequestSummary {
+  requesterId: string
+  requesterDepartmentId: string
+  approverId: string | null
+  fulfillmentAssigneeId: string | null
+  catalogItemId: string
+  approvalRequired: boolean
+  justification: string
+  decisionComment: string | null
+  fulfillmentComment: string | null
+  decidedAt: string | null
+  completedAt: string | null
+  cancelledAt: string | null
+  createdAt: string
+  activities: ServiceRequestActivity[]
+}
+
+export interface CreateServiceRequestRequest {
+  catalogItemId: string
+  subject: string
+  justification: string
+  neededBy?: string
 }

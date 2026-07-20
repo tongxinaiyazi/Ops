@@ -5,6 +5,7 @@ import type {
   AgentCitation,
   AgentRunCreated,
   AgentStreamEvent,
+  ConversationMessage,
   ConversationSummary,
   PageResponse,
   TicketPriority,
@@ -62,7 +63,7 @@ function parseProposal(payload: Record<string, unknown>): ActionProposal | null 
   if (
     !id ||
     !runId ||
-    actionType !== 'CREATE_TICKET' ||
+    (actionType !== 'CREATE_TICKET' && actionType !== 'SUBMIT_SERVICE_REQUEST') ||
     !payloadHash ||
     !expiresAt ||
     !isProposalStatus(status) ||
@@ -71,22 +72,51 @@ function parseProposal(payload: Record<string, unknown>): ActionProposal | null 
     return null
   }
 
-  const title = stringValue(rawPreview, 'title')
-  const description = stringValue(rawPreview, 'description')
-  const categoryId = stringValue(rawPreview, 'categoryId')
-  const priority = stringValue(rawPreview, 'priority')
-  if (!title || !description || !categoryId || !isTicketPriority(priority)) {
-    return null
-  }
-
-  const proposal: ActionProposal = {
-    id,
-    runId,
-    actionType,
-    payload: { title, description, categoryId, priority },
-    payloadHash,
-    expiresAt,
-    status,
+  let proposal: ActionProposal
+  if (actionType === 'CREATE_TICKET') {
+    const title = stringValue(rawPreview, 'title')
+    const description = stringValue(rawPreview, 'description')
+    const categoryId = stringValue(rawPreview, 'categoryId')
+    const priority = stringValue(rawPreview, 'priority')
+    if (!title || !description || !categoryId || !isTicketPriority(priority)) {
+      return null
+    }
+    proposal = {
+      id,
+      runId,
+      actionType,
+      payload: { title, description, categoryId, priority },
+      payloadHash,
+      expiresAt,
+      status,
+    }
+  } else {
+    const catalogItemId = stringValue(rawPreview, 'catalogItemId')
+    const subject = stringValue(rawPreview, 'subject')
+    const justification = stringValue(rawPreview, 'justification')
+    const neededByValue = rawPreview.neededBy
+    if (
+      !catalogItemId ||
+      !subject ||
+      !justification ||
+      (neededByValue !== null && neededByValue !== undefined && typeof neededByValue !== 'string')
+    ) {
+      return null
+    }
+    proposal = {
+      id,
+      runId,
+      actionType,
+      payload: {
+        catalogItemId,
+        subject,
+        justification,
+        neededBy: typeof neededByValue === 'string' ? neededByValue : null,
+      },
+      payloadHash,
+      expiresAt,
+      status,
+    }
   }
   const executedResourceId = payload.executedResourceId
   if (typeof executedResourceId === 'string' || executedResourceId === null) {
@@ -171,6 +201,16 @@ export const agentApi = {
   conversations(page = 0, size = 30): Promise<PageResponse<ConversationSummary>> {
     return request<PageResponse<ConversationSummary>>(
       `/agent/conversations?page=${String(page)}&size=${String(size)}`,
+    )
+  },
+
+  conversationMessages(
+    conversationId: string,
+    page = 0,
+    size = 100,
+  ): Promise<PageResponse<ConversationMessage>> {
+    return request<PageResponse<ConversationMessage>>(
+      `/agent/conversations/${encodeURIComponent(conversationId)}/messages?page=${String(page)}&size=${String(size)}`,
     )
   },
 

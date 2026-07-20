@@ -79,6 +79,14 @@
         FROM agent_messages WHERE conversation_id = #{conversationId}
         ORDER BY created_at DESC LIMIT #{limit}
     </select>
+    <select id="listMessagePage" resultMap="message">
+        SELECT id, conversation_id, run_id, role, content, CAST(citations_json AS CHAR) citations_json, created_at
+        FROM agent_messages WHERE conversation_id = #{conversationId}
+        ORDER BY created_at DESC, id DESC LIMIT #{limit} OFFSET #{offset}
+    </select>
+    <select id="countMessages" resultType="long">
+        SELECT COUNT(*) FROM agent_messages WHERE conversation_id = #{conversationId}
+    </select>
     <insert id="insertRun">
         INSERT INTO agent_runs (id, conversation_id, owner_id, state, model, prompt_version, toolset_version,
             tool_iterations, input_tokens, output_tokens, error_code, started_at, completed_at, version, created_at)

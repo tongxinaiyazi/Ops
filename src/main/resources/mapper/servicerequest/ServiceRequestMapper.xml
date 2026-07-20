@@ -1,0 +1,258 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.txnyz.agentops.servicerequest.infrastructure.persistence.ServiceRequestMapper">
+    <resultMap id="catalogItem" type="com.txnyz.agentops.servicerequest.domain.ServiceCatalogItem">
+        <constructor>
+            <arg column="id" javaType="java.lang.String"/>
+            <arg column="code" javaType="java.lang.String"/>
+            <arg column="name" javaType="java.lang.String"/>
+            <arg column="description" javaType="java.lang.String"/>
+            <arg column="category" javaType="java.lang.String"/>
+            <arg column="approval_required" javaType="_boolean"/>
+            <arg column="ticket_category_id" javaType="java.lang.String"/>
+            <arg column="target_hours" javaType="_int"/>
+            <arg column="enabled" javaType="_boolean"/>
+        </constructor>
+    </resultMap>
+
+    <resultMap id="serviceRequest" type="com.txnyz.agentops.servicerequest.domain.ServiceRequest">
+        <constructor>
+            <arg column="id" javaType="java.lang.String"/>
+            <arg column="request_no" javaType="java.lang.String"/>
+            <arg column="catalog_item_id" javaType="java.lang.String"/>
+            <arg column="catalog_item_code" javaType="java.lang.String"/>
+            <arg column="catalog_item_name" javaType="java.lang.String"/>
+            <arg column="catalog_category" javaType="java.lang.String"/>
+            <arg column="approval_required" javaType="_boolean"/>
+            <arg column="ticket_category_id" javaType="java.lang.String"/>
+            <arg column="subject" javaType="java.lang.String"/>
+            <arg column="justification" javaType="java.lang.String"/>
+            <arg column="needed_by" javaType="java.time.LocalDate"/>
+            <arg column="target_due_at" javaType="java.time.Instant"/>
+            <arg column="status" javaType="com.txnyz.agentops.servicerequest.domain.ServiceRequestStatus"/>
+            <arg column="source" javaType="java.lang.String"/>
+            <arg column="requester_id" javaType="java.lang.String"/>
+            <arg column="requester_name" javaType="java.lang.String"/>
+            <arg column="requester_department_id" javaType="java.lang.String"/>
+            <arg column="requester_department_name" javaType="java.lang.String"/>
+            <arg column="approver_id" javaType="java.lang.String"/>
+            <arg column="approver_name" javaType="java.lang.String"/>
+            <arg column="decision_comment" javaType="java.lang.String"/>
+            <arg column="decided_at" javaType="java.time.Instant"/>
+            <arg column="fulfillment_assignee_id" javaType="java.lang.String"/>
+            <arg column="fulfillment_assignee_name" javaType="java.lang.String"/>
+            <arg column="linked_ticket_id" javaType="java.lang.String"/>
+            <arg column="linked_ticket_no" javaType="java.lang.String"/>
+            <arg column="fulfillment_comment" javaType="java.lang.String"/>
+            <arg column="completed_at" javaType="java.time.Instant"/>
+            <arg column="cancelled_at" javaType="java.time.Instant"/>
+            <arg column="created_at" javaType="java.time.Instant"/>
+            <arg column="updated_at" javaType="java.time.Instant"/>
+            <arg column="version" javaType="_long"/>
+        </constructor>
+    </resultMap>
+
+    <resultMap id="activity" type="com.txnyz.agentops.servicerequest.application.ServiceRequestRepository$Activity">
+        <constructor>
+            <arg column="id" javaType="java.lang.String"/>
+            <arg column="service_request_id" javaType="java.lang.String"/>
+            <arg column="actor_id" javaType="java.lang.String"/>
+            <arg column="actor_name" javaType="java.lang.String"/>
+            <arg column="activity_type" javaType="java.lang.String"/>
+            <arg column="from_status" javaType="com.txnyz.agentops.servicerequest.domain.ServiceRequestStatus"/>
+            <arg column="to_status" javaType="com.txnyz.agentops.servicerequest.domain.ServiceRequestStatus"/>
+            <arg column="body" javaType="java.lang.String"/>
+            <arg column="created_at" javaType="java.time.Instant"/>
+        </constructor>
+    </resultMap>
+
+    <sql id="requestColumns">
+        sr.id, sr.request_no, sr.catalog_item_id,
+        sci.code AS catalog_item_code, sci.name AS catalog_item_name,
+        sci.category AS catalog_category, sci.approval_required, sci.ticket_category_id,
+        sr.subject, sr.justification, sr.needed_by, sr.target_due_at, sr.status, sr.source,
+        sr.requester_id, requester.display_name AS requester_name,
+        sr.requester_department_id, department.name AS requester_department_name,
+        sr.approver_id, approver.display_name AS approver_name,
+        sr.decision_comment, sr.decided_at,
+        sr.fulfillment_assignee_id, fulfiller.display_name AS fulfillment_assignee_name,
+        sr.linked_ticket_id, ticket.ticket_no AS linked_ticket_no,
+        sr.fulfillment_comment, sr.completed_at, sr.cancelled_at,
+        sr.created_at, sr.updated_at, sr.version
+    </sql>
+
+    <sql id="requestJoins">
+        FROM service_requests sr
+        JOIN service_catalog_items sci ON sci.id = sr.catalog_item_id
+        JOIN users requester ON requester.id = sr.requester_id
+        JOIN departments department ON department.id = sr.requester_department_id
+        LEFT JOIN users approver ON approver.id = sr.approver_id
+        LEFT JOIN users fulfiller ON fulfiller.id = sr.fulfillment_assignee_id
+        LEFT JOIN tickets ticket ON ticket.id = sr.linked_ticket_id
+    </sql>
+
+    <sql id="queueFilter">
+        <choose>
+            <when test="q.queue.name() == 'MY'">
+                AND sr.requester_id = #{q.userId}
+            </when>
+            <when test="q.queue.name() == 'APPROVAL'">
+                AND sr.status = 'PENDING_APPROVAL'
+                AND sr.requester_id &lt;&gt; #{q.userId}
+                <if test="q.allDepartments == false">
+                    AND sr.requester_department_id = #{q.departmentId}
+                </if>
+            </when>
+            <when test="q.queue.name() == 'FULFILLMENT'">
+                AND sr.status IN ('APPROVED', 'FULFILLING')
+                <if test="q.allDepartments == false">
+                    AND sr.requester_department_id = #{q.departmentId}
+                </if>
+            </when>
+        </choose>
+    </sql>
+
+    <select id="listCatalogItems" resultMap="catalogItem">
+        SELECT id, code, name, description, category, approval_required,
+               ticket_category_id, target_hours, enabled
+        FROM service_catalog_items
+        WHERE enabled = TRUE
+        ORDER BY sort_order, name
+        LIMIT 100
+    </select>
+
+    <select id="findCatalogItem" resultMap="catalogItem">
+        SELECT id, code, name, description, category, approval_required,
+               ticket_category_id, target_hours, enabled
+        FROM service_catalog_items
+        WHERE id = #{id} AND enabled = TRUE
+        LIMIT 1
+    </select>
+
+    <insert id="insertRequest">
+        INSERT INTO service_requests (
+            id, request_no, catalog_item_id, subject, justification, needed_by,
+            target_due_at, status, source, requester_id, requester_department_id,
+            version, created_at, updated_at
+        ) VALUES (
+            #{request.id}, #{request.requestNo}, #{request.catalogItemId},
+            #{request.subject}, #{request.justification}, #{request.neededBy},
+            #{request.targetDueAt}, #{request.status}, #{request.source},
+            #{request.requesterId}, #{request.requesterDepartmentId},
+            #{request.version}, #{request.createdAt}, #{request.updatedAt}
+        )
+    </insert>
+
+    <select id="findById" resultMap="serviceRequest">
+        SELECT <include refid="requestColumns"/> <include refid="requestJoins"/>
+        WHERE sr.id = #{id}
+        LIMIT 1
+    </select>
+
+    <select id="findByIdForUpdate" resultMap="serviceRequest">
+        SELECT <include refid="requestColumns"/> <include refid="requestJoins"/>
+        WHERE sr.id = #{id}
+        LIMIT 1
+        FOR UPDATE
+    </select>
+
+    <select id="list" resultMap="serviceRequest">
+        SELECT <include refid="requestColumns"/> <include refid="requestJoins"/>
+        <where>
+            1 = 1
+            <include refid="queueFilter"/>
+            <if test="q.status != null">AND sr.status = #{q.status}</if>
+            <if test="q.keyword != null">
+                AND (sr.request_no LIKE CONCAT('%', #{q.keyword}, '%')
+                    OR sr.subject LIKE CONCAT('%', #{q.keyword}, '%'))
+            </if>
+        </where>
+        ORDER BY sr.updated_at DESC, sr.id DESC
+        LIMIT #{q.limit} OFFSET #{q.offset}
+    </select>
+
+    <select id="count" resultType="long">
+        SELECT COUNT(*)
+        FROM service_requests sr
+        <where>
+            1 = 1
+            <include refid="queueFilter"/>
+            <if test="q.status != null">AND sr.status = #{q.status}</if>
+            <if test="q.keyword != null">
+                AND (sr.request_no LIKE CONCAT('%', #{q.keyword}, '%')
+                    OR sr.subject LIKE CONCAT('%', #{q.keyword}, '%'))
+            </if>
+        </where>
+    </select>
+
+    <update id="decide">
+        UPDATE service_requests
+        SET status = #{targetStatus},
+            approver_id = #{approverId},
+            decision_comment = #{comment},
+            decided_at = #{occurredAt},
+            version = version + 1,
+            updated_at = #{occurredAt}
+        WHERE id = #{id}
+          AND status = #{expectedStatus}
+          AND version = #{expectedVersion}
+    </update>
+
+    <update id="startFulfillment">
+        UPDATE service_requests
+        SET status = 'FULFILLING',
+            fulfillment_assignee_id = #{assigneeId},
+            linked_ticket_id = #{ticketId},
+            version = version + 1,
+            updated_at = #{occurredAt}
+        WHERE id = #{id}
+          AND status = 'APPROVED'
+          AND linked_ticket_id IS NULL
+          AND version = #{expectedVersion}
+    </update>
+
+    <update id="complete">
+        UPDATE service_requests
+        SET status = 'COMPLETED',
+            fulfillment_comment = #{comment},
+            completed_at = #{occurredAt},
+            version = version + 1,
+            updated_at = #{occurredAt}
+        WHERE id = #{id}
+          AND status = 'FULFILLING'
+          AND version = #{expectedVersion}
+    </update>
+
+    <update id="cancel">
+        UPDATE service_requests
+        SET status = 'CANCELLED',
+            cancelled_at = #{occurredAt},
+            version = version + 1,
+            updated_at = #{occurredAt}
+        WHERE id = #{id}
+          AND status = #{expectedStatus}
+          AND status IN ('PENDING_APPROVAL', 'APPROVED')
+          AND version = #{expectedVersion}
+    </update>
+
+    <insert id="insertActivity">
+        INSERT INTO service_request_activities (
+            id, service_request_id, actor_id, activity_type,
+            from_status, to_status, body, created_at
+        ) VALUES (
+            #{activity.id}, #{activity.serviceRequestId}, #{activity.actorId}, #{activity.type},
+            #{activity.fromStatus}, #{activity.toStatus}, #{activity.body}, #{activity.createdAt}
+        )
+    </insert>
+
+    <select id="listActivities" resultMap="activity">
+        SELECT activity.id, activity.service_request_id, activity.actor_id,
+               actor.display_name AS actor_name, activity.activity_type,
+               activity.from_status, activity.to_status, activity.body, activity.created_at
+        FROM service_request_activities activity
+        JOIN users actor ON actor.id = activity.actor_id
+        WHERE activity.service_request_id = #{serviceRequestId}
+        ORDER BY activity.created_at, activity.id
+        LIMIT 500
+    </select>
+</mapper>

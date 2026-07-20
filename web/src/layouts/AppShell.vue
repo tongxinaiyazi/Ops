@@ -10,6 +10,7 @@ import {
   Fold,
   Headset,
   HomeFilled,
+  List,
   Moon,
   OfficeBuilding,
   Plus,
@@ -56,27 +57,66 @@ const baseNavigationGroups: { label: string; items: NavigationItem[] }[] = [
     items: [
       {
         path: '/dashboard',
-        label: { EMPLOYEE: '我的服务', ENGINEER: '工程师工作台', ADMIN: '运营总览' },
+        label: {
+          EMPLOYEE: '我的服务',
+          APPROVER: '我的服务概览',
+          ENGINEER: '工程师工作台',
+          LEAD_ENGINEER: '首席工程师工作台',
+          ADMIN: '运营总览',
+        },
         icon: HomeFilled,
       },
       {
         path: '/tickets',
-        label: { EMPLOYEE: '我的工单', ENGINEER: '部门工单队列', ADMIN: '全局工单' },
+        label: {
+          EMPLOYEE: '我的工单',
+          APPROVER: '我的工单',
+          ENGINEER: '部门工单队列',
+          LEAD_ENGINEER: '全组织工单队列',
+          ADMIN: '全局工单',
+        },
         icon: Tickets,
-        access: { anyPermissions: ['TICKET_READ_OWN', 'TICKET_READ_DEPARTMENT', 'TICKET_MANAGE'] },
+        access: { anyPermissions: ['TICKET_READ_OWN', 'TICKET_READ_DEPARTMENT', 'TICKET_MANAGE', 'TICKET_MANAGE_ALL'] },
       },
       {
         path: '/services',
         label: '服务目录',
         icon: Collection,
-        workspaces: ['EMPLOYEE'],
-        access: { anyPermissions: ['TICKET_CREATE'] },
+        access: {
+          anyPermissions: [
+            'SERVICE_REQUEST_CREATE',
+            'SERVICE_REQUEST_READ_OWN',
+            'SERVICE_REQUEST_APPROVE',
+            'SERVICE_REQUEST_FULFILL',
+            'SERVICE_REQUEST_FULFILL_ALL',
+          ],
+        },
+      },
+      {
+        path: '/requests',
+        label: {
+          EMPLOYEE: '我的申请',
+          APPROVER: '申请审批',
+          ENGINEER: '服务履约',
+          LEAD_ENGINEER: '全组织履约',
+          ADMIN: '服务申请治理',
+        },
+        icon: List,
+        access: {
+          anyPermissions: [
+            'SERVICE_REQUEST_CREATE',
+            'SERVICE_REQUEST_READ_OWN',
+            'SERVICE_REQUEST_APPROVE',
+            'SERVICE_REQUEST_FULFILL',
+            'SERVICE_REQUEST_FULFILL_ALL',
+          ],
+        },
       },
       {
         path: '/tickets/new',
         label: '新建工单',
         icon: Plus,
-        workspaces: ['EMPLOYEE', 'ADMIN'],
+        workspaces: ['EMPLOYEE', 'APPROVER', 'ADMIN'],
         access: { anyPermissions: ['TICKET_CREATE'] },
       },
     ],
@@ -86,13 +126,19 @@ const baseNavigationGroups: { label: string; items: NavigationItem[] }[] = [
     items: [
       {
         path: '/knowledge',
-        label: { EMPLOYEE: '知识中心', ENGINEER: '知识运营', ADMIN: '知识治理' },
+        label: { EMPLOYEE: '知识中心', APPROVER: '知识中心', ENGINEER: '知识运营', LEAD_ENGINEER: '知识运营', ADMIN: '知识治理' },
         icon: Document,
         access: { anyPermissions: ['KNOWLEDGE_READ', 'KNOWLEDGE_MANAGE'] },
       },
       {
         path: '/agent',
-        label: { EMPLOYEE: 'Agent 自助助手', ENGINEER: '工程师 Copilot', ADMIN: 'Agent 治理助手' },
+        label: {
+          EMPLOYEE: 'Agent 自助助手',
+          APPROVER: '审批 Copilot',
+          ENGINEER: '工程师 Copilot',
+          LEAD_ENGINEER: '首席工程师 Copilot',
+          ADMIN: 'Agent 治理助手',
+        },
         icon: ChatDotRound,
         access: { anyPermissions: ['AGENT_USE'] },
       },
@@ -134,13 +180,16 @@ const navigationGroups = computed(() => baseNavigationGroups
 const supportContent = computed(() => {
   const content: Record<WorkspaceMode, { title: string; description: string; icon: Component }> = {
     EMPLOYEE: { title: '需要人工协助？', description: '从服务目录提交标准化请求', icon: Headset },
+    APPROVER: { title: '审批职责', description: '审批本部门待处理服务申请', icon: OfficeBuilding },
     ENGINEER: { title: '部门服务范围', description: '优先处理未分配与 SLA 风险工单', icon: OfficeBuilding },
+    LEAD_ENGINEER: { title: '全组织服务范围', description: '统筹跨部门积压与 SLA 风险工单', icon: OfficeBuilding },
     ADMIN: { title: '治理视角', description: '关注全局权限、审计与运行质量', icon: Setting },
   }
   return content[workspaceMode.value]
 })
 
 const activePath = computed(() => {
+  if (route.path.startsWith('/requests/')) return '/requests'
   if (route.path.startsWith('/tickets/new')) return '/tickets/new'
   if (route.path.startsWith('/tickets/')) return '/tickets'
   return route.path

@@ -20,7 +20,7 @@ import MetricCard from '@/components/MetricCard.vue'
 import PageHeader from '@/components/PageHeader.vue'
 import StatusBadge from '@/components/StatusBadge.vue'
 import { useSessionStore } from '@/stores/session'
-import { workspaceModeFor, workspaceRoleLabel, type WorkspaceMode } from '@/auth/access-control'
+import { workspaceModeFor, workspaceRoleLabel, workspaceScopeLabel, type WorkspaceMode } from '@/auth/access-control'
 import { formatDateTime, formatPercent, formatShortDate, priorityLabel } from '@/utils/format'
 
 const router = useRouter()
@@ -53,7 +53,10 @@ interface WorkspacePresentation {
   recentTitle: string
 }
 
-const workspaceMode = computed<WorkspaceMode>(() => summary.value?.workspaceMode ?? workspaceModeFor(session.user))
+const workspaceMode = computed<WorkspaceMode>(() => {
+  const identityMode = workspaceModeFor(session.user)
+  return identityMode === 'APPROVER' ? identityMode : (summary.value?.workspaceMode ?? identityMode)
+})
 const presentation = computed<WorkspacePresentation>(() => {
   const values: Record<WorkspaceMode, WorkspacePresentation> = {
     EMPLOYEE: {
@@ -64,6 +67,14 @@ const presentation = computed<WorkspacePresentation>(() => {
       trendTitle: '我的近 7 天工单趋势',
       recentTitle: '我最近更新的工单',
     },
+    APPROVER: {
+      title: '服务审批工作台',
+      description: '核对待我审批的服务需求，同时跟踪本人申请与工单。',
+      primaryLabel: '进入待我审批',
+      primaryRoute: 'service-requests',
+      trendTitle: '我的近 7 天工单趋势',
+      recentTitle: '我最近更新的工单',
+    },
     ENGINEER: {
       title: '工程师工作台',
       description: '聚焦部门待办、个人负载与 SLA 风险，形成可执行的服务处理队列。',
@@ -71,6 +82,14 @@ const presentation = computed<WorkspacePresentation>(() => {
       primaryRoute: 'tickets',
       trendTitle: '部门近 7 天处理趋势',
       recentTitle: '部门最近更新的工单',
+    },
+    LEAD_ENGINEER: {
+      title: '首席服务台工程师工作台',
+      description: '统筹全组织工单队列、跨部门服务负载与 SLA 风险，推动关键问题及时闭环。',
+      primaryLabel: '进入全组织工单队列',
+      primaryRoute: 'tickets',
+      trendTitle: '全组织近 7 天处理趋势',
+      recentTitle: '全组织最近更新的工单',
     },
     ADMIN: {
       title: '全局运营与治理总览',
@@ -87,12 +106,25 @@ const presentation = computed<WorkspacePresentation>(() => {
 const metrics = computed<MetricDefinition[]>(() => {
   const current = summary.value
   if (!current) return []
-  if (workspaceMode.value === 'ENGINEER') {
+  if (workspaceMode.value === 'ENGINEER' || workspaceMode.value === 'LEAD_ENGINEER') {
+    const isLeadEngineer = workspaceMode.value === 'LEAD_ENGINEER'
     return [
-      { label: '部门未分配', value: current.unassignedTickets.toLocaleString('zh-CN'), detail: '等待服务台工程师领取或指派', icon: Tickets, tone: 'warning' },
+      {
+        label: isLeadEngineer ? '全组织未分配' : '部门未分配',
+        value: current.unassignedTickets.toLocaleString('zh-CN'),
+        detail: '等待服务台工程师领取或指派',
+        icon: Tickets,
+        tone: 'warning',
+      },
       { label: '指派给我', value: current.assignedToMeTickets.toLocaleString('zh-CN'), detail: '当前由我负责处理的工单', icon: UserFilled, tone: 'default' },
       { label: '等待申请人', value: current.waitingRequesterTickets.toLocaleString('zh-CN'), detail: '已请求补充信息或验证结果', icon: Clock, tone: 'warning' },
-      { label: '近 7 天已解决', value: current.resolvedLast7Days.toLocaleString('zh-CN'), detail: '当前部门完成的服务闭环', icon: CircleCheck, tone: 'success' },
+      {
+        label: '近 7 天已解决',
+        value: current.resolvedLast7Days.toLocaleString('zh-CN'),
+        detail: isLeadEngineer ? '全组织完成的服务闭环' : '当前部门完成的服务闭环',
+        icon: CircleCheck,
+        tone: 'success',
+      },
     ]
   }
   return [
@@ -128,10 +160,20 @@ const quickActions = computed<QuickAction[]>(() => {
       { label: '询问 Agent', description: '先通过企业知识自助排障', routeName: 'agent', icon: ChatLineRound },
       { label: '浏览知识中心', description: '查看当前身份可访问的文档', routeName: 'knowledge', icon: DocumentChecked },
     ],
+    APPROVER: [
+      { label: '处理待审申请', description: '核对业务必要性并作出决策', routeName: 'service-requests', icon: Collection },
+      { label: '查看我的申请', description: '跟踪审批和履约进度', routeName: 'service-requests', icon: Tickets },
+      { label: '询问 Agent', description: '检索可信知识辅助决策', routeName: 'agent', icon: ChatLineRound },
+    ],
     ENGINEER: [
       { label: '处理部门队列', description: '领取未分配和 SLA 风险工单', routeName: 'tickets', icon: Tickets },
       { label: '维护知识', description: '沉淀处理经验并发布索引', routeName: 'knowledge', icon: DocumentChecked },
       { label: '使用工程师 Copilot', description: '检索部门工单和企业知识', routeName: 'agent', icon: ChatLineRound },
+    ],
+    LEAD_ENGINEER: [
+      { label: '统筹全组织队列', description: '处理跨部门未分配和 SLA 风险工单', routeName: 'tickets', icon: Tickets },
+      { label: '维护知识', description: '沉淀跨部门处理经验并发布索引', routeName: 'knowledge', icon: DocumentChecked },
+      { label: '使用首席工程师 Copilot', description: '检索全组织工单和企业知识', routeName: 'agent', icon: ChatLineRound },
     ],
     ADMIN: [
       { label: '用户与权限', description: '核对身份、角色和授权范围', routeName: 'admin-users', icon: UserFilled },
@@ -176,7 +218,7 @@ onMounted(load)
       <span class="workspace-scope__icon"><el-icon aria-hidden="true"><OfficeBuilding /></el-icon></span>
       <div>
         <strong>{{ workspaceRoleLabel(workspaceMode) }}工作区</strong>
-        <p>{{ summary.scopeLabel }} · 所有指标和列表均由服务端按当前身份裁剪。</p>
+        <p>{{ workspaceMode === 'APPROVER' ? workspaceScopeLabel(session.user) : summary.scopeLabel }} · 所有指标和列表均由服务端按当前身份裁剪。</p>
       </div>
     </section>
 

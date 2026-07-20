@@ -58,6 +58,13 @@ const presentation = computed(() => {
       context: '管理员可查看全组织知识，并治理发布与索引流程。',
     }
   }
+  if (workspaceMode.value === 'LEAD_ENGINEER') {
+    return {
+      title: '知识运营工作台',
+      description: '沉淀跨部门工单处理经验，建设可追溯、可检索的企业知识。',
+      context: '全组织工单权限不会扩大知识可见范围；这里只展示本人草稿与当前身份获授权的已发布知识。',
+    }
+  }
   if (workspaceMode.value === 'ENGINEER') {
     return {
       title: '知识运营工作台',

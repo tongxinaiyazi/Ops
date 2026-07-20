@@ -61,12 +61,22 @@ public class AgentController {
     public PageResponse<ConversationResponse> conversations(
             @RequestParam(defaultValue = "0") int page,
             @RequestParam(defaultValue = "30") int size) {
-        if (page < 0 || size < 1 || size > 100) {
-            throw ApiException.badRequest("PAGE_INVALID", "分页参数无效");
-        }
+        validatePage(page, size);
         PageResponse<AgentRepository.Conversation> result = agentService.conversations(page, size);
         return PageResponse.of(
                 result.items().stream().map(ConversationResponse::from).toList(),
+                result.page(), result.size(), result.total());
+    }
+
+    @GetMapping("/conversations/{conversationId}/messages")
+    public PageResponse<MessageResponse> messages(
+            @PathVariable String conversationId,
+            @RequestParam(defaultValue = "0") int page,
+            @RequestParam(defaultValue = "100") int size) {
+        validatePage(page, size);
+        PageResponse<AgentRepository.Message> result = agentService.messages(conversationId, page, size);
+        return PageResponse.of(
+                result.items().stream().map(message -> MessageResponse.from(message, objectMapper)).toList(),
                 result.page(), result.size(), result.total());
     }
 
@@ -164,6 +174,12 @@ public class AgentController {
         }
     }
 
+    private static void validatePage(int page, int size) {
+        if (page < 0 || size < 1 || size > 100 || page > Integer.MAX_VALUE / size) {
+            throw ApiException.badRequest("PAGE_INVALID", "分页参数无效");
+        }
+    }
+
     public record StartRunRequest(String conversationId, @NotBlank @Size(max = 4000) String message) {
     }
 
@@ -178,6 +194,36 @@ public class AgentController {
         }
     }
 
+    public record MessageResponse(
+            String id,
+            String runId,
+            String role,
+            String content,
+            List<CitationResponse> citations,
+            Instant createdAt) {
+
+        static MessageResponse from(AgentRepository.Message message, ObjectMapper objectMapper) {
+            return new MessageResponse(
+                    message.id(), message.runId(), message.role(), message.content(),
+                    parseCitations(message.citationsJson(), objectMapper), message.createdAt());
+        }
+
+        private static List<CitationResponse> parseCitations(String json, ObjectMapper objectMapper) {
+            if (json == null || json.isBlank()) {
+                return List.of();
+            }
+            try {
+                return List.of(objectMapper.readValue(json, CitationResponse[].class));
+            } catch (RuntimeException exception) {
+                throw new IllegalStateException("Stored agent citations are invalid", exception);
+            }
+        }
+    }
+
+    public record CitationResponse(
+            String documentId, String documentTitle, int version, String location, String excerpt) {
+    }
+
     public record ProposalResponse(
             String id,
             String runId,
@@ -189,9 +235,17 @@ public class AgentController {
             String executedResourceId) {
         static ProposalResponse from(AgentRepository.ActionProposal proposal, ObjectMapper objectMapper) {
             return new ProposalResponse(
-                    proposal.id(), proposal.runId(), "CREATE_TICKET",
+                    proposal.id(), proposal.runId(), actionType(proposal.toolName()),
                     objectMapper.readTree(proposal.previewJson()), proposal.payloadHash(),
                     proposal.expiresAt(), proposal.state(), proposal.executedResourceId());
+        }
+
+        private static String actionType(String toolName) {
+            return switch (toolName) {
+                case "propose_create_ticket" -> "CREATE_TICKET";
+                case "propose_service_request" -> "SUBMIT_SERVICE_REQUEST";
+                default -> throw new IllegalStateException("Stored action proposal tool is unsupported");
+            };
         }
     }
 }
